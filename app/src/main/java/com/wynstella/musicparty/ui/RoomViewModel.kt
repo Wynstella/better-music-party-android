@@ -11,6 +11,9 @@ import com.wynstella.musicparty.MusicPartyApp
 import com.wynstella.musicparty.core.lyrics.LyricLine
 import com.wynstella.musicparty.core.lyrics.LyricParser
 import com.wynstella.musicparty.core.model.AudioQuality
+import com.wynstella.musicparty.core.model.AutoPlayState
+import com.wynstella.musicparty.core.model.DisplayPrefs
+import com.wynstella.musicparty.core.model.ListeningReportData
 import com.wynstella.musicparty.core.model.Music
 import com.wynstella.musicparty.core.model.MusicOrderAction
 import com.wynstella.musicparty.core.model.NeteaseVisitorStatus
@@ -90,6 +93,10 @@ data class RoomUiState(
     val darkModeOverride: Boolean? = null,
     val audioQuality: AudioQuality = AudioQuality.LOSSLESS,
     val usbDacState: UsbDacState = UsbDacState(),
+    val displayPrefs: DisplayPrefs = DisplayPrefs(),
+    val autoPlayState: AutoPlayState = AutoPlayState(),
+    val listeningReport: ListeningReportData? = null,
+    val isReportLoading: Boolean = false,
 
     // In-app WebView for Beta 3.0 Reports / Portrait
     val activeWebViewPath: String? = null,
@@ -117,7 +124,8 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
             trustSelfSignedCert = prefs.isTrustSelfSignedCert(),
             accentHex = prefs.getAccentPresetHex(),
             darkModeOverride = prefs.getDarkModeOverride(),
-            audioQuality = prefs.getAudioQuality()
+            audioQuality = prefs.getAudioQuality(),
+            displayPrefs = prefs.getDisplayPrefs()
         )
     )
     val uiState: StateFlow<RoomUiState> = _uiState.asStateFlow()
@@ -219,6 +227,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
                 playbackController.ensureConnected()
                 hubClient.connect(baseUrl, forceLongPolling, trustSelfSigned)
                 refreshNeteaseStatus()
+                loadAutoPlay()
                 startListeningReporter()
             } catch (t: Throwable) {
                 _uiState.update {
@@ -586,6 +595,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
                             it.copy(qrBase64Image = null, qrStatusMessage = "已登录：${poll.name.orEmpty()}")
                         }
                         refreshNeteaseStatus()
+                loadAutoPlay()
                         showToast("网易云登录成功")
                         return@launch
                     }
@@ -616,6 +626,51 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
     fun setDarkModeOverride(dark: Boolean?) {
         prefs.setDarkModeOverride(dark)
         _uiState.update { it.copy(darkModeOverride = dark) }
+    }
+
+    fun updateDisplayPrefs(transform: (DisplayPrefs) -> DisplayPrefs) {
+        val next = transform(_uiState.value.displayPrefs)
+        prefs.saveDisplayPrefs(next)
+        _uiState.update { it.copy(displayPrefs = next) }
+    }
+
+    fun resetLyricPrefs() {
+        updateDisplayPrefs {
+            it.copy(lyricSize = 1.0f, showOriginal = true, showTranslation = true, showRoman = false, lyricOffsetSec = 0.0f)
+        }
+    }
+
+    fun resetBackgroundPrefs() {
+        updateDisplayPrefs {
+            it.copy(backgroundIntensity = 1.0f, backgroundSpeed = 1.0f, glassBlur = 1.0f, reactive = false, animatedCover = true)
+        }
+    }
+
+    fun loadAutoPlay() {
+        val roomApi = api ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.getAutoPlay() }
+                .onSuccess { ap -> _uiState.update { it.copy(autoPlayState = ap) } }
+        }
+    }
+
+    fun updateAutoPlay(enabled: Boolean, radio: Boolean, fade: Int) {
+        val roomApi = api ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.setAutoPlay(radio = radio, fade = fade, enabled = enabled) }
+                .onSuccess { ap -> _uiState.update { it.copy(autoPlayState = ap) } }
+                .onFailure { showToast("无法同步自动续播设置") }
+        }
+    }
+
+    fun loadListeningReport(period: String) {
+        val roomApi = api ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isReportLoading = true) }
+            runCatching { withContext(Dispatchers.IO) { roomApi.getListeningReport(period) } }
+                .onSuccess { rep -> _uiState.update { it.copy(isReportLoading = false, listeningReport = rep) } }
+                .onFailure { _uiState.update { it.copy(isReportLoading = false) } }
+        }
     }
 
     fun setUsbDacExclusive(enabled: Boolean) {

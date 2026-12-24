@@ -4,6 +4,7 @@ import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.wynstella.musicparty.core.model.AudioQuality
+import com.wynstella.musicparty.core.model.DisplayPrefs
 import com.wynstella.musicparty.core.model.SavedRoom
 
 class RoomPreferences(context: Context) {
@@ -79,5 +80,15 @@ class RoomPreferences(context: Context) {
 
     fun setUsbDacExclusiveEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("usb_dac_exclusive", enabled).apply()
+    }
+
+    fun getDisplayPrefs(): DisplayPrefs {
+        val raw = prefs.getString("display_prefs_v1", null) ?: return DisplayPrefs()
+        return runCatching { gson.fromJson(raw, DisplayPrefs::class.java) ?: DisplayPrefs() }
+            .getOrDefault(DisplayPrefs())
+    }
+
+    fun saveDisplayPrefs(dp: DisplayPrefs) {
+        prefs.edit().putString("display_prefs_v1", gson.toJson(dp)).apply()
     }
 }

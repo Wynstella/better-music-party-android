@@ -129,11 +129,15 @@ fun RoomScreen(
         }
     }
 
-    val activeLyricIndex = remember(state.lyrics, state.positionSec) {
-        LyricParser.findActiveIndex(state.lyrics, state.positionSec)
+    val activeLyricIndex = remember(state.lyrics, state.positionSec, state.displayPrefs.lyricOffsetSec) {
+        LyricParser.findActiveIndex(state.lyrics, state.positionSec + state.displayPrefs.lyricOffsetSec)
     }
 
-    AmbientBackdrop(isDark = isDark) {
+    AmbientBackdrop(
+        isDark = isDark,
+        intensity = state.displayPrefs.backgroundIntensity,
+        speedScale = state.displayPrefs.backgroundSpeed
+    ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
@@ -246,7 +250,8 @@ fun RoomScreen(
                     } else {
                         LyricsStage(
                             lyrics = state.lyrics,
-                            activeIndex = activeLyricIndex
+                            activeIndex = activeLyricIndex,
+                            prefs = state.displayPrefs
                         )
                     }
                 }
@@ -391,13 +396,7 @@ fun RoomScreen(
         )
         ActiveSheet.PROFILE -> ProfileSheet(
             state = state,
-            onRename = { vm.renameUser(it) },
-            onStartQr = { vm.startNeteaseQrLogin() },
-            onDismissQr = { vm.dismissQrDialog() },
-            onSelectAccent = { vm.selectAccentPreset(it) },
-            onSetDarkMode = { vm.setDarkModeOverride(it) },
-            onSetQuality = { vm.setAudioQuality(it) },
-            onToggleUsbExclusive = { vm.setUsbDacExclusive(it) },
+            vm = vm,
             onOpenWebView = { path, title ->
                 activeSheet = ActiveSheet.NONE
                 vm.openWebView(path, title)
@@ -484,19 +483,24 @@ private fun CoverStage(
         ) { line ->
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 if (line != null) {
-                    Text(
-                        text = line.text,
-                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 16.sp),
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.92f)
-                    )
-                    if (!line.translation.isNullOrBlank()) {
+                    if (state.displayPrefs.showOriginal) {
+                        Text(
+                            text = line.text,
+                            fontFamily = MusicPartyFonts.uiSans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.5.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.92f)
+                        )
+                    }
+                    if (state.displayPrefs.showTranslation && !line.translation.isNullOrBlank()) {
                         Spacer(Modifier.height(3.dp))
                         Text(
                             text = line.translation,
-                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = MusicPartyFonts.uiSans,
+                            fontSize = 13.sp,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -512,7 +516,8 @@ private fun CoverStage(
 @Composable
 private fun LyricsStage(
     lyrics: List<LyricLine>,
-    activeIndex: Int
+    activeIndex: Int,
+    prefs: com.wynstella.musicparty.core.model.DisplayPrefs
 ) {
     if (lyrics.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -542,31 +547,36 @@ private fun LyricsStage(
                     .padding(horizontal = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    text = line.text,
-                    fontFamily = MusicPartyFonts.displaySerif,
-                    fontSize = if (isActive) 21.sp else 16.sp,
-                    lineHeight = if (isActive) 30.sp else 24.sp,
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                    textAlign = TextAlign.Center,
-                    color = if (isActive) MaterialTheme.colorScheme.onBackground
-                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                )
-                if (!line.translation.isNullOrBlank()) {
+                val scale = prefs.lyricSize
+                if (prefs.showOriginal) {
+                    Text(
+                        text = line.text,
+                        fontFamily = MusicPartyFonts.uiSans,
+                        fontSize = (if (isActive) 22f else 16.5f).times(scale).sp,
+                        lineHeight = (if (isActive) 31f else 24f).times(scale).sp,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        color = if (isActive) MaterialTheme.colorScheme.onBackground
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.52f)
+                    )
+                }
+                if (prefs.showTranslation && !line.translation.isNullOrBlank()) {
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = line.translation,
-                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = MusicPartyFonts.uiSans,
+                        fontSize = (13.5f * scale).sp,
                         textAlign = TextAlign.Center,
-                        color = if (isActive) MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f)
+                        color = if (isActive) MaterialTheme.colorScheme.onBackground.copy(alpha = 0.86f)
                         else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                     )
                 }
-                if (!line.roman.isNullOrBlank()) {
+                if (prefs.showRoman && !line.roman.isNullOrBlank()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = line.roman,
-                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MusicPartyFonts.uiSans,
+                        fontSize = (11.5f * scale).sp,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                     )

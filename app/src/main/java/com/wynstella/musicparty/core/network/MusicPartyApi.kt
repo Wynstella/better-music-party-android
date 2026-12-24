@@ -1,6 +1,8 @@
 package com.wynstella.musicparty.core.network
 
+import com.wynstella.musicparty.core.model.AutoPlayState
 import com.wynstella.musicparty.core.model.DailyRecommendations
+import com.wynstella.musicparty.core.model.ListeningReportData
 import com.wynstella.musicparty.core.model.FavoriteStatusResponse
 import com.wynstella.musicparty.core.model.Music
 import com.wynstella.musicparty.core.model.NeteaseVisitorStatus
@@ -16,6 +18,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Path
+import retrofit2.http.Body
 import retrofit2.http.Query
 
 interface MusicPartyApi {
@@ -66,6 +69,19 @@ interface MusicPartyApi {
         @Path("id") id: String,
         @Query("quality") quality: String
     ): PlayableResponse
+
+    @GET("api/autoplay")
+    suspend fun getAutoPlay(): AutoPlayState
+
+    @POST("api/autoplay")
+    suspend fun setAutoPlay(
+        @Query("radio") radio: Boolean,
+        @Query("fade") fade: Int,
+        @Body enabled: Boolean
+    ): AutoPlayState
+
+    @GET("api/reports/{period}")
+    suspend fun getListeningReport(@Path("period") period: String): ListeningReportData
 
     companion object {
         fun normalizeBaseUrl(raw: String): String {
