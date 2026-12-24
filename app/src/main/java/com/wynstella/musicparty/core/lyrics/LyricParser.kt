@@ -14,7 +14,7 @@ data class LyricLine(
  * 解析 LRC 时间轴，并在 ±0.12s 容差内对齐中文翻译与罗马音。
  */
 object LyricParser {
-    private val TIMESTAMP_REGEX = Regex("\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?]")
+    private val TIMESTAMP_REGEX = Regex("""\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?]""")
     private val CJK_REGEX = Regex("[\u3400-\u9fff]")
     private const val MATCH_TOLERANCE_SEC = 0.12
 
