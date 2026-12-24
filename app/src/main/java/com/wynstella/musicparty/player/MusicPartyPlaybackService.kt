@@ -2,6 +2,9 @@ package com.wynstella.musicparty.player
 
 import android.content.Context
 import android.media.AudioFormat
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.PowerManager
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -19,14 +22,17 @@ import androidx.media3.session.MediaSessionService
 import com.wynstella.musicparty.MusicPartyApp
 
 /**
- * Media3 前台播放服务：
+ * Media3 前台播放服务（含后台网络与 CPU 保活锁）：
  * - 共享主 App 的 OkHttpClient + RoomCookieJar，确保 /musicproxy 音频流携带访客 Cookie
+ * - 启用 C.WAKE_MODE_NETWORK + WifiLock，防止熄屏/后台时系统冻结音频流与 SignalR 长轮询
  * - 启用高精度 Float/PCM AudioSink 并联动 UsbDacExclusiveManager 实现 Android 14+ 小尾巴 Bit-Perfect 独占直通
  */
 class MusicPartyPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var player: ExoPlayer? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -58,10 +64,16 @@ class MusicPartyPlaybackService : MediaSessionService() {
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
-        // 实时监听音轨采样率并通知小尾巴管理器协商 Bit-Perfect
+        initLocks()
+
         exoPlayer.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                updateLocks(isPlaying)
+            }
+
             override fun onTracksChanged(tracks: Tracks) {
                 val audioFormat = tracks.groups
                     .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
@@ -87,11 +99,45 @@ class MusicPartyPlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, exoPlayer).build()
     }
 
+    @Suppress("DEPRECATION")
+    private fun initLocks() {
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm?.createWifiLock(mode, "BetterMusicParty:WifiLock")?.apply {
+                setReferenceCounted(false)
+            }
+        }
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BetterMusicParty:AudioWakeLock")?.apply {
+                setReferenceCounted(false)
+            }
+        }
+    }
+
+    private fun updateLocks(active: Boolean) {
+        runCatching {
+            if (active) {
+                if (wifiLock?.isHeld == false) wifiLock?.acquire()
+                if (wakeLock?.isHeld == false) wakeLock?.acquire(4 * 60 * 60 * 1000L)
+            } else {
+                if (wifiLock?.isHeld == true) wifiLock?.release()
+                if (wakeLock?.isHeld == true) wakeLock?.release()
+            }
+        }
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
     }
 
     override fun onDestroy() {
+        updateLocks(false)
         val app = application as? MusicPartyApp
         app?.usbDacManager?.onPreferredAudioDeviceChanged = null
         mediaSession?.run {

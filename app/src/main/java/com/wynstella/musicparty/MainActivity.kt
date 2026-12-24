@@ -70,6 +70,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // 从后台切回前台时立即探活并重连同步房间状态，避免长时间等待
+        (application as? MusicPartyApp)?.hubClient?.wakeAndResyncNow("app_resume")
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(

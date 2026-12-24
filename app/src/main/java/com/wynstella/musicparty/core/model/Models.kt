@@ -48,7 +48,9 @@ data class SearchSong(
     val id: String = "",
     val name: String = "",
     val artists: List<String> = emptyList(),
+    val artistRefs: List<ArtistReference>? = null,
     val coverUrl: String? = null,
+    val albumId: String? = null,
     val album: String = "",
     val duration: Long = 0L,
     val durationMs: Long? = null
@@ -71,6 +73,120 @@ data class Playlist(
     val id: String = "",
     val name: String = ""
 )
+
+// --- Artist / Album / Song Detail Models ---
+
+data class AlbumSummary(
+    val id: String = "",
+    val name: String = "",
+    val artists: List<String> = emptyList(),
+    val artistRefs: List<ArtistReference>? = null,
+    val coverUrl: String? = null,
+    val publishedAt: Long? = null,
+    val songCount: Int = 0,
+    val type: String? = null
+) {
+    val displayArtists: String
+        get() = when {
+            artists.isNotEmpty() -> artists.joinToString(" / ")
+            !artistRefs.isNullOrEmpty() -> artistRefs.joinToString(" / ") { it.name }
+            else -> "未知艺术家"
+        }
+
+    val formattedPublishDate: String?
+        get() = publishedAt?.takeIf { it > 0L }?.let { ms ->
+            runCatching {
+                java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date(ms))
+            }.getOrNull()
+        }
+}
+
+data class ArtistDetail(
+    val id: String = "",
+    val name: String = "",
+    val coverUrl: String? = null,
+    val description: String = "",
+    val songCount: Int = 0,
+    val albumCount: Int = 0,
+    val songs: List<SearchSong> = emptyList()
+)
+
+data class ArtistAlbumsResponse(
+    val albums: List<AlbumSummary> = emptyList(),
+    val hasMore: Boolean = false
+)
+
+data class ArtistFollowResponse(
+    val followed: Boolean = false
+)
+
+data class AlbumDetail(
+    val album: AlbumSummary = AlbumSummary(),
+    val description: String = "",
+    val songs: List<SearchSong> = emptyList()
+)
+
+data class SongDetailSong(
+    val id: String = "",
+    val name: String = "",
+    val artists: List<String> = emptyList(),
+    val artistRefs: List<ArtistReference>? = null,
+    val coverUrl: String? = null,
+    val albumId: String? = null,
+    val album: String? = null
+) {
+    val displayArtists: String
+        get() = artists.joinToString(" / ").ifBlank { "未知艺术家" }
+}
+
+data class SongDetailData(
+    val song: SongDetailSong = SongDetailSong(),
+    val similar: List<SongDetailSong> = emptyList(),
+    val albumDescription: String = "",
+    val credits: List<String> = emptyList(),
+    val versions: List<String> = emptyList(),
+    val count: Int = 0,
+    val first: String? = null,
+    val note: String = "",
+    val blocked: Boolean = false
+)
+
+data class SongNoteRequest(
+    val note: String
+)
+
+// --- Multi-platform Account Binding & Downloads ---
+
+data class ListeningSyncRequest(
+    val account: String,
+    val enabled: Boolean
+)
+
+data class PlatformUser(
+    val identifier: String = "",
+    val name: String = ""
+)
+
+data class DownloadedSong(
+    val id: String = "",
+    val name: String = "",
+    val artists: List<String> = emptyList(),
+    val album: String? = null
+)
+
+data class DownloadLibraryResponse(
+    val ids: List<String> = emptyList(),
+    val tracks: List<DownloadedSong> = emptyList()
+)
+
+data class DownloadJob(
+    val id: String = "",
+    val name: String = "",
+    val stage: String = "",
+    val error: String? = null
+)
+
+// --- SignalR Queue, History & Chat ---
 
 data class MusicOrderAction(
     val actionId: String = "",

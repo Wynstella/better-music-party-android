@@ -32,9 +32,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.lang.reflect.Type
-import kotlin.math.min
-import kotlin.math.pow
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 sealed interface HubSignal {
     data class NowPlaying(
@@ -71,10 +72,10 @@ sealed interface HubSignal {
 }
 
 /**
- * SignalR /music 实时房间客户端：
- * - 默认使用 LongPolling（与 Web 端 musichub.ts 保持一致，兼容 SakuraFrp 等 HTTP 隧道）
- * - 共享 RoomCookieJar，自动携带 /api/profile 签发的访客 Cookie
- * - 内置 QueueState / QueueDelta revision 增量状态机与断线指数退避重连
+ * SignalR /music 实时房间客户端（高可用后台保活 + 秒级恢复版）：
+ * - Application 级生命周期，不随 Activity 重建断开
+ * - 独立快速超时配置（connect 8s / read 25s / ping 15s）与 KeepAlive 10s，快速探测僵尸连接
+ * - 内置 wakeAndResyncNow()：前台切回或 Wi-Fi/5G 切换时立即打断退避等待，若连接已僵死则毫秒级重建
  */
 class MusicHubClient(
     private val cookieJar: RoomCookieJar
@@ -82,9 +83,15 @@ class MusicHubClient(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val gson = Gson()
 
-    private var connection: HubConnection? = null
+    @Volatile private var connection: HubConnection? = null
+    @Volatile private var lastBaseUrl: String? = null
+    @Volatile private var lastForceLongPolling: Boolean = true
+    @Volatile private var lastTrustSelfSigned: Boolean = true
+    @Volatile private var closed = true
+
     private var reconnectJob: Job? = null
-    private var closed = true
+    private var wakeJob: Job? = null
+    private val lastWakeTimestampMs = AtomicLong(0L)
 
     private var queueState: QueueState? = null
     private var latestQueueRevision = -1
@@ -95,34 +102,108 @@ class MusicHubClient(
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
-    private val _signals = MutableSharedFlow<HubSignal>(extraBufferCapacity = 64)
+    private val _reconnecting = MutableStateFlow(false)
+    val reconnecting: StateFlow<Boolean> = _reconnecting.asStateFlow()
+
+    private val _signals = MutableSharedFlow<HubSignal>(extraBufferCapacity = 96)
     val signals: SharedFlow<HubSignal> = _signals.asSharedFlow()
 
     fun connect(baseUrl: String, forceLongPolling: Boolean = true, trustSelfSigned: Boolean = true) {
         disconnect()
         closed = false
+        lastBaseUrl = baseUrl
+        lastForceLongPolling = forceLongPolling
+        lastTrustSelfSigned = trustSelfSigned
 
+        val hub = buildHub(baseUrl, forceLongPolling, trustSelfSigned)
+        connection = hub
+        startWithBackoff(hub, immediate = true)
+    }
+
+    private fun buildHub(baseUrl: String, forceLongPolling: Boolean, trustSelfSigned: Boolean): HubConnection {
         val hubUrl = MusicPartyApi.normalizeBaseUrl(baseUrl) + "music"
         val builder = HubConnectionBuilder.create(hubUrl)
             .setHttpClientBuilderCallback { okBuilder ->
-                okBuilder.cookieJar(cookieJar)
+                okBuilder
+                    .cookieJar(cookieJar)
+                    .connectTimeout(8, TimeUnit.SECONDS)
+                    .readTimeout(25, TimeUnit.SECONDS)
+                    .writeTimeout(15, TimeUnit.SECONDS)
+                    .pingInterval(15, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(true)
                 TlsHelper.applyIfEnabled(okBuilder, trustSelfSigned)
             }
         if (forceLongPolling) {
             builder.withTransport(TransportEnum.LONG_POLLING)
         }
-
         val hub = builder.build()
+        hub.setKeepAliveInterval(10_000L)
+        hub.setServerTimeout(30_000L)
         registerHandlers(hub)
-        connection = hub
+        return hub
+    }
 
-        startWithBackoff(hub)
+    /**
+     * 当 App 从后台切回前台、或网络在 Wi-Fi/5G 之间切换时立即调用：
+     * 1. 打断任何正在进行的退避等待
+     * 2. 若已断开则 0ms 立即重建连接
+     * 3. 若表面显示 CONNECTED 但处于后台假死/僵尸状态，通过 3.5s 限时探活检测并立刻重建
+     */
+    fun wakeAndResyncNow(reason: String = "manual") {
+        val baseUrl = lastBaseUrl ?: return
+        if (closed) return
+        val now = System.currentTimeMillis()
+        // 避免同一次切网触发多次网络回调风暴
+        if (reason != "app_resume" && reason != "manual" && now - lastWakeTimestampMs.get() < 1200L) {
+            return
+        }
+        lastWakeTimestampMs.set(now)
+
+        wakeJob?.cancel()
+        wakeJob = scope.launch {
+            val current = connection
+            if (current == null || current.connectionState != HubConnectionState.CONNECTED) {
+                forceFreshReconnect(baseUrl)
+                return@launch
+            }
+            // 表面已连接：用 3.5s 限时探活检查是否为 Doze 僵尸连接
+            val alive = runCatching {
+                withTimeout(3_500L) {
+                    current.invoke("RequestSetNowPlaying").blockingAwait()
+                    true
+                }
+            }.getOrDefault(false)
+
+            if (alive) {
+                _connected.value = true
+                _reconnecting.value = false
+                resync(current, skipNowPlaying = true)
+            } else {
+                forceFreshReconnect(baseUrl)
+            }
+        }
+    }
+
+    private fun forceFreshReconnect(baseUrl: String) {
+        if (closed) return
+        _connected.value = false
+        _reconnecting.value = true
+        val old = connection
+        val fresh = buildHub(baseUrl, lastForceLongPolling, lastTrustSelfSigned)
+        connection = fresh
+        queueState = null
+        latestQueueRevision = -1
+        scope.launch { runCatching { old?.stop()?.blockingAwait() } }
+        startWithBackoff(fresh, immediate = true)
     }
 
     fun disconnect() {
         closed = true
+        lastBaseUrl = null
         reconnectJob?.cancel()
         reconnectJob = null
+        wakeJob?.cancel()
+        wakeJob = null
         val old = connection
         connection = null
         queueState = null
@@ -130,30 +211,36 @@ class MusicHubClient(
         historyRevision = -1
         onlineMembersMap.clear()
         _connected.value = false
+        _reconnecting.value = false
         scope.launch {
             runCatching { old?.stop()?.blockingAwait() }
         }
     }
 
-    private fun startWithBackoff(hub: HubConnection) {
+    private fun startWithBackoff(hub: HubConnection, immediate: Boolean = false) {
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            val delays = longArrayOf(0L, 2000L, 5000L, 10000L)
-            var attempt = 0
+            // 极速恢复退避序列：0ms -> 600ms -> 1.5s -> 3s -> 5s -> 8s（封顶）
+            val delays = longArrayOf(0L, 600L, 1500L, 3000L, 5000L)
+            var attempt = if (immediate) 0 else 1
             while (!closed && connection === hub) {
+                _reconnecting.value = true
                 try {
                     if (hub.connectionState == HubConnectionState.DISCONNECTED) {
-                        hub.start().blockingAwait()
+                        withTimeout(10_000L) {
+                            hub.start().blockingAwait()
+                        }
                     }
                     if (hub.connectionState == HubConnectionState.CONNECTED) {
                         _connected.value = true
-                        resync(hub)
+                        _reconnecting.value = false
+                        resync(hub, skipNowPlaying = false)
                         return@launch
                     }
                 } catch (_: Throwable) {
                     _connected.value = false
                 }
-                val waitMs = if (attempt < delays.size) delays[attempt] else 30_000L
+                val waitMs = if (attempt < delays.size) delays[attempt] else 8_000L
                 attempt++
                 delay(waitMs)
             }
@@ -327,11 +414,13 @@ class MusicHubClient(
         )
 
         hub.onClosed {
-            _connected.value = false
-            queueState = null
-            latestQueueRevision = -1
-            if (!closed && connection === hub) {
-                startWithBackoff(hub)
+            if (connection === hub) {
+                _connected.value = false
+                queueState = null
+                latestQueueRevision = -1
+                if (!closed) {
+                    startWithBackoff(hub, immediate = true)
+                }
             }
         }
     }
@@ -398,36 +487,48 @@ class MusicHubClient(
         applyQueue(QueueState(delta.revision, list))
     }
 
-    private fun resync(hub: HubConnection) {
+    private fun resync(hub: HubConnection, skipNowPlaying: Boolean = false) {
         scope.launch {
-            runCatching { hub.invoke("RequestSetNowPlaying").blockingAwait() }
-            syncQueue()
-            runCatching {
-                val rawEvents = hub.invoke(Any::class.java, "GetRoomEvents").blockingGet()
-                _signals.tryEmit(HubSignal.RoomEventsBatch(parseList(rawEvents), isLive = false))
+            if (!skipNowPlaying) {
+                runCatching { hub.invoke("RequestSetNowPlaying").blockingAwait() }
             }
-            runCatching {
-                val hist = hub.invoke(PlaybackHistoryState::class.java, "GetPlaybackHistory").blockingGet()
-                if (hist != null && hist.revision >= historyRevision) {
-                    historyRevision = hist.revision
-                    _signals.tryEmit(HubSignal.HistoryUpdated(hist.entries))
+            launch { syncQueue() }
+            launch {
+                runCatching {
+                    val rawEvents = hub.invoke(Any::class.java, "GetRoomEvents").blockingGet()
+                    _signals.tryEmit(HubSignal.RoomEventsBatch(parseList(rawEvents), isLive = false))
                 }
             }
-            runCatching {
-                val isOwner = hub.invoke(Boolean::class.javaObjectType, "GetRoomPermissions").blockingGet() ?: false
-                _signals.tryEmit(HubSignal.OwnerChanged(isOwner))
+            launch {
+                runCatching {
+                    val hist = hub.invoke(PlaybackHistoryState::class.java, "GetPlaybackHistory").blockingGet()
+                    if (hist != null && hist.revision >= historyRevision) {
+                        historyRevision = hist.revision
+                        _signals.tryEmit(HubSignal.HistoryUpdated(hist.entries))
+                    }
+                }
             }
-            runCatching {
-                val prepared = hub.invoke(PreparedPlayback::class.java, "GetPreparedPlayback").blockingGet()
-                _signals.tryEmit(HubSignal.PreparedChanged(prepared))
+            launch {
+                runCatching {
+                    val isOwner = hub.invoke(Boolean::class.javaObjectType, "GetRoomPermissions").blockingGet() ?: false
+                    _signals.tryEmit(HubSignal.OwnerChanged(isOwner))
+                }
             }
-            runCatching {
-                val rawUsers = hub.invoke(Any::class.java, "GetOnlineUsers").blockingGet()
-                val users = parseList<RoomMember>(rawUsers)
-                synchronized(onlineMembersMap) {
-                    onlineMembersMap.clear()
-                    users.forEach { onlineMembersMap[it.id] = it }
-                    _signals.tryEmit(HubSignal.OnlineUsersUpdated(onlineMembersMap.values.toList()))
+            launch {
+                runCatching {
+                    val prepared = hub.invoke(PreparedPlayback::class.java, "GetPreparedPlayback").blockingGet()
+                    _signals.tryEmit(HubSignal.PreparedChanged(prepared))
+                }
+            }
+            launch {
+                runCatching {
+                    val rawUsers = hub.invoke(Any::class.java, "GetOnlineUsers").blockingGet()
+                    val users = parseList<RoomMember>(rawUsers)
+                    synchronized(onlineMembersMap) {
+                        onlineMembersMap.clear()
+                        users.forEach { onlineMembersMap[it.id] = it }
+                        _signals.tryEmit(HubSignal.OnlineUsersUpdated(onlineMembersMap.values.toList()))
+                    }
                 }
             }
         }
@@ -466,6 +567,10 @@ class MusicHubClient(
         requireConnected().invoke("TopSong", actionId).blockingAwait()
     }
 
+    suspend fun moveQueuedSong(actionId: String, targetActionId: String, after: Boolean) = withContext(Dispatchers.IO) {
+        requireConnected().invoke("MoveQueuedSong", actionId, targetActionId, after).blockingAwait()
+    }
+
     suspend fun removeQueuedSong(actionId: String) = withContext(Dispatchers.IO) {
         requireConnected().invoke(Boolean::class.javaObjectType, "RemoveQueuedSong", actionId).blockingGet()
     }
@@ -493,7 +598,7 @@ class MusicHubClient(
     private fun requireConnected(): HubConnection {
         val hub = connection
         if (hub == null || hub.connectionState != HubConnectionState.CONNECTED) {
-            throw IllegalStateException("房间连接尚未就绪")
+            throw IllegalStateException("房间连接尚未就绪，正在快速重连…")
         }
         return hub
     }

@@ -14,111 +14,184 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
- * 严格对齐原项目 globals.css & monet-lyrics.css 字体规范：
- * - displaySerif (--font-display)：Bodoni Moda -> Shippori Mincho -> Noto Serif SC
- *   仅用于标题、歌名、品牌标题（heading）
- * - uiSans (--font-ui)：Outfit -> Noto Sans SC
- *   用于界面正文、按钮、列表、时间轴，以及歌词（--lyric-font: var(--font-ui)）
+ * 严格对齐原项目 globals.css & monet-lyrics.css 字体规范，并完整支持可变字体 (VF) 粗体轴：
+ * - displaySerif / displaySerifBold (--font-display)：Bodoni Moda VF -> Shippori Mincho -> Noto Serif SC
+ *   用于歌名、专辑名、作者名、页面标题（heading）
+ * - uiSans / uiSansSemiBold / uiSansBold (--font-ui)：Outfit VF -> Noto Sans SC
+ *   用于界面正文、按钮、列表与歌词（--lyric-font: var(--font-ui)）
  *
- * 在 Android 10+ (API 29+) 上使用 CustomFallbackBuilder 构建真正的多语种回退链，
- * 避免把不同语种字体塞进同一 Compose FontFamily 导致同字重冲突或中文不生效。
+ * 注意：Compose 将单个 android.graphics.Typeface 包装为 FontFamily(tf) 时不会自动合成 Bold，
+ * 因此通过 PlatformFont.Builder.setFontVariationSettings("'wght' 700") + Typeface.create(..., 700, false)
+ * 分别构造 Regular / SemiBold / Bold 多语种回退字族，确保标题与歌词真正加粗！
  */
 object MusicPartyFonts {
 
     var displaySerif: FontFamily = FontFamily.Serif
         private set
 
+    var displaySerifBold: FontFamily = FontFamily.Serif
+        private set
+
     var uiSans: FontFamily = FontFamily.SansSerif
+        private set
+
+    var uiSansSemiBold: FontFamily = FontFamily.SansSerif
+        private set
+
+    var uiSansBold: FontFamily = FontFamily.SansSerif
         private set
 
     fun initialize(context: Context) {
         val am = context.assets
         val existing = runCatching { am.list("fonts")?.toSet().orEmpty() }.getOrDefault(emptySet())
-        if (existing.isEmpty()) return
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && existing.isNotEmpty()) {
+            // Display Serif Regular/Medium (500)
             buildFallbackTypeface(
                 am = am,
-                filesInPriorityOrder = listOf(
-                    "BodoniModa-Regular.ttf",
-                    "ShipporiMincho-Medium.ttf",
-                    "ShipporiMincho-Bold.ttf",
-                    "NotoSerifSC-Regular.ttf"
-                ).filter { it in existing },
-                systemFallback = "serif"
+                specs = listOf(
+                    FontAssetSpec("BodoniModa-Regular.ttf", 500, isVariable = true),
+                    FontAssetSpec("ShipporiMincho-Medium.ttf", 500, isVariable = false),
+                    FontAssetSpec("NotoSerifSC-Regular.ttf", 500, isVariable = false)
+                ).filter { it.file in existing },
+                systemFallback = "serif",
+                targetWeight = 500
             )?.let { displaySerif = FontFamily(it) }
 
+            // Display Serif Bold (700) — 用于主舞台歌名与各级大标题
             buildFallbackTypeface(
                 am = am,
-                filesInPriorityOrder = listOf(
-                    "Outfit-Regular.ttf",
-                    "NotoSansSC-Regular.ttf"
-                ).filter { it in existing },
-                systemFallback = "sans-serif"
+                specs = listOf(
+                    FontAssetSpec("BodoniModa-Regular.ttf", 700, isVariable = true),
+                    FontAssetSpec("ShipporiMincho-Bold.ttf", 700, isVariable = false),
+                    FontAssetSpec("ShipporiMincho-Medium.ttf", 700, isVariable = false),
+                    FontAssetSpec("NotoSerifSC-Bold.ttf", 700, isVariable = false),
+                    FontAssetSpec("NotoSerifSC-Regular.ttf", 700, isVariable = false)
+                ).filter { it.file in existing },
+                systemFallback = "serif",
+                targetWeight = 700
+            )?.let { displaySerifBold = FontFamily(it) }
+
+            // UI Sans Regular (400)
+            buildFallbackTypeface(
+                am = am,
+                specs = listOf(
+                    FontAssetSpec("Outfit-Regular.ttf", 400, isVariable = true),
+                    FontAssetSpec("NotoSansSC-Regular.ttf", 400, isVariable = false)
+                ).filter { it.file in existing },
+                systemFallback = "sans-serif",
+                targetWeight = 400
             )?.let { uiSans = FontFamily(it) }
-        } else {
+
+            // UI Sans SemiBold (600) — 用于次级歌词、按钮、标签
+            buildFallbackTypeface(
+                am = am,
+                specs = listOf(
+                    FontAssetSpec("Outfit-Regular.ttf", 600, isVariable = true),
+                    FontAssetSpec("NotoSansSC-Bold.ttf", 600, isVariable = false),
+                    FontAssetSpec("NotoSansSC-Regular.ttf", 600, isVariable = false)
+                ).filter { it.file in existing },
+                systemFallback = "sans-serif",
+                targetWeight = 600
+            )?.let { uiSansSemiBold = FontFamily(it) }
+
+            // UI Sans Bold (700) — 用于高亮歌词与强调数字
+            buildFallbackTypeface(
+                am = am,
+                specs = listOf(
+                    FontAssetSpec("Outfit-Regular.ttf", 700, isVariable = true),
+                    FontAssetSpec("NotoSansSC-Bold.ttf", 700, isVariable = false),
+                    FontAssetSpec("NotoSansSC-Regular.ttf", 700, isVariable = false)
+                ).filter { it.file in existing },
+                systemFallback = "sans-serif",
+                targetWeight = 700
+            )?.let { uiSansBold = FontFamily(it) }
+        } else if (existing.isNotEmpty()) {
             // API 26-28 fallback
             if ("BodoniModa-Regular.ttf" in existing) {
-                displaySerif = FontFamily(Font("fonts/BodoniModa-Regular.ttf", am, FontWeight.Normal))
+                val ff = FontFamily(Font("fonts/BodoniModa-Regular.ttf", am, FontWeight.Normal))
+                displaySerif = ff
+                displaySerifBold = ff
             }
             if ("Outfit-Regular.ttf" in existing) {
-                uiSans = FontFamily(Font("fonts/Outfit-Regular.ttf", am, FontWeight.Normal))
+                val ff = FontFamily(Font("fonts/Outfit-Regular.ttf", am, FontWeight.Normal))
+                uiSans = ff
+                uiSansSemiBold = ff
+                uiSansBold = ff
             }
         }
     }
 
+    private data class FontAssetSpec(
+        val file: String,
+        val weight: Int,
+        val isVariable: Boolean
+    )
+
     private fun buildFallbackTypeface(
         am: android.content.res.AssetManager,
-        filesInPriorityOrder: List<String>,
-        systemFallback: String
+        specs: List<FontAssetSpec>,
+        systemFallback: String,
+        targetWeight: Int
     ): Typeface? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || filesInPriorityOrder.isEmpty()) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || specs.isEmpty()) return null
         return runCatching {
-            val families = filesInPriorityOrder.mapNotNull { file ->
+            val families = specs.mapNotNull { spec ->
                 runCatching {
-                    val f = PlatformFont.Builder(am, "fonts/$file").build()
-                    PlatformFontFamily.Builder(f).build()
+                    val b = PlatformFont.Builder(am, "fonts/${spec.file}")
+                        .setWeight(spec.weight)
+                        .setSlant(FontStyle.FONT_SLANT_UPRIGHT)
+                    if (spec.isVariable) {
+                        b.setFontVariationSettings("'wght' ${spec.weight}")
+                    }
+                    PlatformFontFamily.Builder(b.build()).build()
                 }.getOrNull()
             }
             if (families.isEmpty()) return null
             val builder = Typeface.CustomFallbackBuilder(families.first())
+                .setStyle(FontStyle(targetWeight, FontStyle.FONT_SLANT_UPRIGHT))
             for (i in 1 until families.size) {
                 builder.addCustomFallback(families[i])
             }
             builder.setSystemFallback(systemFallback)
-            builder.build()
+            val built = builder.build()
+            if (targetWeight >= 600) {
+                Typeface.create(built, targetWeight, false)
+            } else {
+                built
+            }
         }.getOrNull()
     }
 
     fun buildTypography(): Typography = Typography(
         displayLarge = TextStyle(
-            fontFamily = displaySerif,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 34.sp,
-            lineHeight = 42.sp,
-            letterSpacing = (-0.4).sp
+            fontFamily = displaySerifBold,
+            fontWeight = FontWeight.Bold,
+            fontSize = 36.sp,
+            lineHeight = 44.sp,
+            letterSpacing = (-0.5).sp
         ),
         headlineMedium = TextStyle(
-            fontFamily = displaySerif,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 24.sp,
-            lineHeight = 32.sp,
-            letterSpacing = (-0.2).sp
+            fontFamily = displaySerifBold,
+            fontWeight = FontWeight.Bold,
+            fontSize = 28.sp,
+            lineHeight = 35.sp,
+            letterSpacing = (-0.3).sp
         ),
         headlineSmall = TextStyle(
-            fontFamily = displaySerif,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 20.sp,
-            lineHeight = 28.sp
+            fontFamily = displaySerifBold,
+            fontWeight = FontWeight.Bold,
+            fontSize = 22.sp,
+            lineHeight = 29.sp
         ),
         titleLarge = TextStyle(
-            fontFamily = displaySerif,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 18.sp,
-            lineHeight = 25.sp
+            fontFamily = displaySerifBold,
+            fontWeight = FontWeight.Bold,
+            fontSize = 19.sp,
+            lineHeight = 26.sp
         ),
         titleMedium = TextStyle(
-            fontFamily = uiSans,
+            fontFamily = uiSansSemiBold,
             fontWeight = FontWeight.SemiBold,
             fontSize = 15.5.sp,
             lineHeight = 22.sp
@@ -136,15 +209,15 @@ object MusicPartyFonts {
             lineHeight = 20.sp
         ),
         labelLarge = TextStyle(
-            fontFamily = uiSans,
-            fontWeight = FontWeight.Medium,
+            fontFamily = uiSansSemiBold,
+            fontWeight = FontWeight.SemiBold,
             fontSize = 13.sp,
             lineHeight = 18.sp
         ),
         labelSmall = TextStyle(
-            fontFamily = uiSans,
+            fontFamily = uiSansSemiBold,
             fontWeight = FontWeight.Medium,
-            fontSize = 11.sp,
+            fontSize = 11.5.sp,
             lineHeight = 15.sp,
             fontFeatureSettings = "tnum"
         )

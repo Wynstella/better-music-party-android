@@ -2,31 +2,42 @@ package com.wynstella.musicparty.ui
 
 import android.app.Application
 import android.graphics.drawable.BitmapDrawable
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import com.google.gson.JsonElement
 import com.wynstella.musicparty.MusicPartyApp
 import com.wynstella.musicparty.core.lyrics.LyricLine
 import com.wynstella.musicparty.core.lyrics.LyricParser
+import com.wynstella.musicparty.core.model.AlbumDetail
+import com.wynstella.musicparty.core.model.AlbumSummary
+import com.wynstella.musicparty.core.model.ArtistDetail
 import com.wynstella.musicparty.core.model.AudioQuality
 import com.wynstella.musicparty.core.model.AutoPlayState
 import com.wynstella.musicparty.core.model.DisplayPrefs
+import com.wynstella.musicparty.core.model.DownloadJob
+import com.wynstella.musicparty.core.model.DownloadedSong
 import com.wynstella.musicparty.core.model.ListeningReportData
+import com.wynstella.musicparty.core.model.ListeningSyncRequest
 import com.wynstella.musicparty.core.model.Music
 import com.wynstella.musicparty.core.model.MusicOrderAction
 import com.wynstella.musicparty.core.model.NeteaseVisitorStatus
+import com.wynstella.musicparty.core.model.PlatformUser
 import com.wynstella.musicparty.core.model.PlayedSong
 import com.wynstella.musicparty.core.model.Playlist
 import com.wynstella.musicparty.core.model.RoomEvent
 import com.wynstella.musicparty.core.model.RoomMember
 import com.wynstella.musicparty.core.model.SavedRoom
 import com.wynstella.musicparty.core.model.SearchSong
+import com.wynstella.musicparty.core.model.SongDetailData
+import com.wynstella.musicparty.core.model.SongNoteRequest
 import com.wynstella.musicparty.core.model.User
 import com.wynstella.musicparty.core.network.MusicPartyApi
 import com.wynstella.musicparty.core.signalr.HubSignal
-import com.wynstella.musicparty.core.signalr.MusicHubClient
 import com.wynstella.musicparty.player.PlaybackController
 import com.wynstella.musicparty.player.UsbDacState
 import com.wynstella.musicparty.ui.theme.CoverColorExtractor
@@ -41,6 +52,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
+
+sealed interface DetailDestination {
+    data class Artist(val id: String, val nameHint: String = "") : DetailDestination
+    data class Album(val id: String, val nameHint: String = "") : DetailDestination
+    data class Song(val id: String, val nameHint: String = "") : DetailDestination
+}
 
 data class RoomUiState(
     val savedRooms: List<SavedRoom> = emptyList(),
@@ -52,8 +74,11 @@ data class RoomUiState(
 
     val connectedBaseUrl: String? = null,
     val isHubConnected: Boolean = false,
+    val isReconnecting: Boolean = false,
     val currentUser: User? = null,
     val isRoomOwner: Boolean = false,
+    val musicServices: List<String> = listOf("NeteaseCloudMusic"),
+    val bindInfo: Map<String, String> = emptyMap(),
 
     val nowPlaying: Music? = null,
     val enqueuerName: String = "",
@@ -76,17 +101,42 @@ data class RoomUiState(
     val roomEvents: List<RoomEvent> = emptyList(),
     val onlineUsers: List<RoomMember> = emptyList(),
 
-    // Search & Catalog
+    // Search & Discovery
+    val searchKeyword: String = "",
     val searchResults: List<SearchSong> = emptyList(),
+    val searchHasMore: Boolean = false,
     val isSearching: Boolean = false,
     val dailySongs: List<SearchSong> = emptyList(),
+    val dailyHistoryDates: List<String> = emptyList(),
+    val selectedHistoryDate: String = "",
+    val dailyHistorySongs: List<SearchSong> = emptyList(),
+    val activePlaylistService: String = "NeteaseCloudMusic",
     val playlists: List<Playlist> = emptyList(),
+    val selectedPlaylistId: String? = null,
     val selectedPlaylistSongs: List<Music> = emptyList(),
+    val isUploadingLocalTrack: Boolean = false,
 
-    // Netease Visitor & QR
+    // Artist / Album / Song Detail Stack
+    val detailStack: List<DetailDestination> = emptyList(),
+    val isDetailLoading: Boolean = false,
+    val artistDetail: ArtistDetail? = null,
+    val artistAlbums: List<AlbumSummary> = emptyList(),
+    val artistAlbumsHasMore: Boolean = false,
+    val artistFollowed: Boolean = false,
+    val albumDetail: AlbumDetail? = null,
+    val albumSubscribed: Boolean = false,
+    val songDetail: SongDetailData? = null,
+
+    // Platform Binders (Bilibili / QQMusic) & Netease QR
     val neteaseStatus: NeteaseVisitorStatus = NeteaseVisitorStatus(),
     val qrBase64Image: String? = null,
     val qrStatusMessage: String? = null,
+    val platformSearchResults: List<PlatformUser> = emptyList(),
+    val isSearchingPlatformUser: Boolean = false,
+
+    // Downloads (Room Owner)
+    val downloadedSongs: List<DownloadedSong> = emptyList(),
+    val downloadJobs: List<DownloadJob> = emptyList(),
 
     // Appearance & Settings
     val accentHex: String = "#24997a",
@@ -98,7 +148,7 @@ data class RoomUiState(
     val listeningReport: ListeningReportData? = null,
     val isReportLoading: Boolean = false,
 
-    // In-app WebView for Beta 3.0 Reports / Portrait
+    // In-app WebView for Reports / Portrait
     val activeWebViewPath: String? = null,
     val activeWebViewTitle: String = "",
 
@@ -109,7 +159,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as MusicPartyApp
     private val prefs = app.preferences
-    private val hubClient = MusicHubClient(app.cookieJar)
+    private val hubClient = app.hubClient
     private val playbackController = PlaybackController(app)
 
     private var api: MusicPartyApi? = null
@@ -148,6 +198,11 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             hubClient.connected.collect { connected ->
                 _uiState.update { it.copy(isHubConnected = connected) }
+            }
+        }
+        viewModelScope.launch {
+            hubClient.reconnecting.collect { reconnecting ->
+                _uiState.update { it.copy(isReconnecting = reconnecting) }
             }
         }
         viewModelScope.launch {
@@ -209,7 +264,6 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val roomApi = MusicPartyApi.create(baseUrl, app.okHttpClient)
-                // 关键：先调用 GET /api/profile 触发后端 IssueGuestIdentity 签发访客 Cookie
                 val profile = withContext(Dispatchers.IO) { roomApi.getProfile() }
                 api = roomApi
                 prefs.saveRoom(baseUrl)
@@ -227,6 +281,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
                 playbackController.ensureConnected()
                 hubClient.connect(baseUrl, forceLongPolling, trustSelfSigned)
                 refreshNeteaseStatus()
+                loadMusicServicesAndBindInfo()
                 loadAutoPlay()
                 startListeningReporter()
             } catch (t: Throwable) {
@@ -240,6 +295,12 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun manualReconnectNow() {
+        hubClient.wakeAndResyncNow("manual")
+        playbackController.resyncToRoomNow()
+        showToast("正在即时重连并同步房间状态…")
+    }
+
     fun disconnectRoom() {
         reportListeningJob?.cancel()
         qrPollJob?.cancel()
@@ -250,13 +311,15 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 connectedBaseUrl = null,
                 isHubConnected = false,
+                isReconnecting = false,
                 nowPlaying = null,
                 lyrics = emptyList(),
                 coverPalette = null,
                 queue = emptyList(),
                 history = emptyList(),
                 roomEvents = emptyList(),
-                onlineUsers = emptyList()
+                onlineUsers = emptyList(),
+                detailStack = emptyList()
             )
         }
     }
@@ -319,6 +382,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
 
             is HubSignal.OwnerChanged -> {
                 _uiState.update { it.copy(isRoomOwner = signal.isOwner) }
+                if (signal.isOwner) loadDownloadsAndJobs()
             }
 
             is HubSignal.QueueUpdated -> {
@@ -404,6 +468,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleLocalPause() = playbackController.toggleLocalPause()
     fun toggleMute() = playbackController.toggleMute()
     fun resyncToRoom() {
+        hubClient.wakeAndResyncNow("manual")
         playbackController.resyncToRoomNow()
         showToast("已对齐房间进度")
     }
@@ -440,15 +505,19 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleNeteaseFavorite() {
-        val songId = _uiState.value.nowPlaying?.id ?: return
+    fun toggleNeteaseFavorite(songIdOverride: String? = null) {
+        val songId = songIdOverride ?: _uiState.value.nowPlaying?.id ?: return
         val roomApi = api ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 roomApi.toggleNeteaseLike(songId)
-                _uiState.update { it.copy(isNeteaseFavorited = !it.isNeteaseFavorited) }
-                showToast(if (_uiState.value.isNeteaseFavorited) "已同步红心到网易云" else "已取消网易云红心")
-            }.onFailure { showToast("请先在个人页扫码绑定网易云账号") }
+                if (songId == _uiState.value.nowPlaying?.id) {
+                    _uiState.update { it.copy(isNeteaseFavorited = !it.isNeteaseFavorited) }
+                    showToast(if (_uiState.value.isNeteaseFavorited) "已同步红心到网易云" else "已取消网易云红心")
+                } else {
+                    showToast("已切换网易云红心")
+                }
+            }.onFailure { showToast("请先在设置页扫码绑定网易云账号") }
         }
     }
 
@@ -456,6 +525,13 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching { hubClient.topSong(actionId) }
                 .onFailure { showToast("置顶失败：${it.localizedMessage}") }
+        }
+    }
+
+    fun moveQueuedSong(actionId: String, targetActionId: String, after: Boolean) {
+        viewModelScope.launch {
+            runCatching { hubClient.moveQueuedSong(actionId, targetActionId, after) }
+                .onFailure { showToast("移动失败：${it.localizedMessage}") }
         }
     }
 
@@ -506,18 +582,219 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Catalog / Search ---
+    // --- Detail Navigation: Artist / Album / Song ---
 
-    fun searchSongs(keyword: String) {
+    fun openArtistDetail(artistId: String, nameHint: String = "") {
+        if (artistId.isBlank()) return
+        val dest = DetailDestination.Artist(artistId, nameHint)
+        _uiState.update {
+            it.copy(
+                detailStack = it.detailStack + dest,
+                isDetailLoading = true,
+                artistDetail = null,
+                artistAlbums = emptyList(),
+                artistAlbumsHasMore = false,
+                artistFollowed = false
+            )
+        }
+        loadArtistData(artistId)
+    }
+
+    private fun loadArtistData(artistId: String) {
+        val roomApi = api ?: return
+        viewModelScope.launch {
+            val detail = runCatching { withContext(Dispatchers.IO) { roomApi.getArtistDetail(artistId) } }.getOrNull()
+            val albumsResp = runCatching { withContext(Dispatchers.IO) { roomApi.getArtistAlbums(artistId, 0) } }.getOrNull()
+            val followResp = runCatching { withContext(Dispatchers.IO) { roomApi.getArtistFollow(artistId) } }.getOrNull()
+            _uiState.update {
+                it.copy(
+                    isDetailLoading = false,
+                    artistDetail = detail,
+                    artistAlbums = albumsResp?.albums.orEmpty(),
+                    artistAlbumsHasMore = albumsResp?.hasMore == true,
+                    artistFollowed = followResp?.followed == true
+                )
+            }
+            if (detail == null) showToast("读取作者详情失败")
+        }
+    }
+
+    fun loadMoreArtistAlbums() {
+        val roomApi = api ?: return
+        val artistId = _uiState.value.artistDetail?.id ?: return
+        val offset = _uiState.value.artistAlbums.size
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.getArtistAlbums(artistId, offset) }
+                .onSuccess { resp ->
+                    _uiState.update {
+                        it.copy(
+                            artistAlbums = (it.artistAlbums + resp.albums).distinctBy { a -> a.id },
+                            artistAlbumsHasMore = resp.hasMore
+                        )
+                    }
+                }
+        }
+    }
+
+    fun toggleArtistFollow() {
+        val roomApi = api ?: return
+        val artistId = _uiState.value.artistDetail?.id ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.toggleArtistFollow(artistId) }
+                .onSuccess { resp ->
+                    _uiState.update { it.copy(artistFollowed = resp.followed) }
+                    showToast(if (resp.followed) "已关注该作者" else "已取消关注")
+                }
+                .onFailure { showToast("关注操作需先登录网易云账号") }
+        }
+    }
+
+    fun openAlbumDetail(albumId: String, nameHint: String = "") {
+        if (albumId.isBlank()) return
+        val dest = DetailDestination.Album(albumId, nameHint)
+        _uiState.update {
+            it.copy(
+                detailStack = it.detailStack + dest,
+                isDetailLoading = true,
+                albumDetail = null,
+                albumSubscribed = false
+            )
+        }
+        loadAlbumData(albumId)
+    }
+
+    private fun loadAlbumData(albumId: String) {
+        val roomApi = api ?: return
+        viewModelScope.launch {
+            val detail = runCatching { withContext(Dispatchers.IO) { roomApi.getAlbumDetail(albumId) } }.getOrNull()
+            val subRaw = runCatching { withContext(Dispatchers.IO) { roomApi.getAlbumSubscription(albumId) } }.getOrNull()
+            _uiState.update {
+                it.copy(
+                    isDetailLoading = false,
+                    albumDetail = detail,
+                    albumSubscribed = parseBooleanJson(subRaw)
+                )
+            }
+            if (detail == null) showToast("读取专辑详情失败")
+        }
+    }
+
+    fun toggleAlbumSubscription() {
+        val roomApi = api ?: return
+        val albumId = _uiState.value.albumDetail?.album?.id ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.toggleAlbumSubscription(albumId) }
+                .onSuccess { raw ->
+                    val sub = parseBooleanJson(raw)
+                    _uiState.update { it.copy(albumSubscribed = sub) }
+                    showToast(if (sub) "已收藏专辑" else "已取消收藏专辑")
+                }
+                .onFailure { showToast("收藏专辑需先登录网易云账号") }
+        }
+    }
+
+    fun openSongDetail(songId: String, nameHint: String = "") {
+        if (songId.isBlank()) return
+        val dest = DetailDestination.Song(songId, nameHint)
+        _uiState.update {
+            it.copy(
+                detailStack = it.detailStack + dest,
+                isDetailLoading = true,
+                songDetail = null
+            )
+        }
+        loadSongData(songId)
+    }
+
+    private fun loadSongData(songId: String) {
+        val roomApi = api ?: return
+        viewModelScope.launch {
+            val detail = runCatching { withContext(Dispatchers.IO) { roomApi.getSongDetail(songId) } }.getOrNull()
+            _uiState.update {
+                it.copy(
+                    isDetailLoading = false,
+                    songDetail = detail
+                )
+            }
+            if (detail == null) showToast("读取歌曲详情失败")
+        }
+    }
+
+    fun saveSongNote(songId: String, note: String) {
+        val roomApi = api ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.saveSongNote(songId, SongNoteRequest(note)) }
+                .onSuccess {
+                    _uiState.update { st ->
+                        st.copy(songDetail = st.songDetail?.copy(note = note))
+                    }
+                    showToast("房间备注已保存")
+                }
+                .onFailure { showToast("保存备注失败") }
+        }
+    }
+
+    fun toggleSongBlock(songId: String, enabled: Boolean) {
+        val roomApi = api ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.toggleSongBlock(songId, enabled) }
+                .onSuccess {
+                    _uiState.update { st ->
+                        st.copy(songDetail = st.songDetail?.copy(blocked = enabled))
+                    }
+                    showToast(if (enabled) "已屏蔽该曲目（续播将跳过）" else "已取消屏蔽")
+                }
+                .onFailure { showToast("更新屏蔽状态失败") }
+        }
+    }
+
+    fun popDetail() {
+        val current = _uiState.value.detailStack
+        if (current.isEmpty()) return
+        val next = current.dropLast(1)
+        _uiState.update { it.copy(detailStack = next) }
+        when (val top = next.lastOrNull()) {
+            is DetailDestination.Artist -> loadArtistData(top.id)
+            is DetailDestination.Album -> loadAlbumData(top.id)
+            is DetailDestination.Song -> loadSongData(top.id)
+            null -> Unit
+        }
+    }
+
+    fun closeAllDetails() {
+        _uiState.update { it.copy(detailStack = emptyList()) }
+    }
+
+    private fun parseBooleanJson(el: JsonElement?): Boolean {
+        if (el == null || el.isJsonNull) return false
+        if (el.isJsonPrimitive && el.asJsonPrimitive.isBoolean) return el.asBoolean
+        if (el.isJsonObject) {
+            val obj = el.asJsonObject
+            for (key in listOf("subscribed", "followed", "liked", "enabled", "value")) {
+                if (obj.has(key) && obj.get(key).isJsonPrimitive) {
+                    return runCatching { obj.get(key).asBoolean }.getOrDefault(false)
+                }
+            }
+        }
+        return false
+    }
+
+    // --- Catalog / Search / Daily / History / Playlists / Local Upload ---
+
+    fun searchSongs(keyword: String, loadMore: Boolean = false) {
         val roomApi = api ?: return
         val q = keyword.trim()
         if (q.isEmpty()) return
+        val offset = if (loadMore) _uiState.value.searchResults.size else 0
         viewModelScope.launch {
-            _uiState.update { it.copy(isSearching = true) }
+            _uiState.update { it.copy(isSearching = true, searchKeyword = q) }
             runCatching {
-                withContext(Dispatchers.IO) { roomApi.searchNeteaseSongs(q, 0) }
+                withContext(Dispatchers.IO) { roomApi.searchNeteaseSongs(q, offset) }
             }.onSuccess { resp ->
-                _uiState.update { it.copy(isSearching = false, searchResults = resp.songs) }
+                _uiState.update { st ->
+                    val merged = if (loadMore) (st.searchResults + resp.songs).distinctBy { it.id } else resp.songs
+                    st.copy(isSearching = false, searchResults = merged, searchHasMore = resp.hasMore)
+                }
             }.onFailure { err ->
                 _uiState.update { it.copy(isSearching = false) }
                 showToast("搜索失败：${err.localizedMessage}")
@@ -534,25 +811,180 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadMyPlaylists() {
+    fun loadDailyHistoryDates() {
         val roomApi = api ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { roomApi.getMyPlaylists("NeteaseCloudMusic") }
-                .onSuccess { list -> _uiState.update { it.copy(playlists = list) } }
-                .onFailure { showToast("读取歌单需先绑定网易云账号") }
+            runCatching { roomApi.getDailyHistoryDates() }
+                .onSuccess { dates ->
+                    val first = dates.firstOrNull().orEmpty()
+                    _uiState.update { it.copy(dailyHistoryDates = dates, selectedHistoryDate = first) }
+                    if (first.isNotBlank()) loadDailyHistorySongs(first)
+                }
+                .onFailure { showToast("获取历史日推需先登录网易云") }
         }
     }
 
-    fun loadPlaylistSongs(playlistId: String) {
+    fun loadDailyHistorySongs(date: String) {
         val roomApi = api ?: return
+        _uiState.update { it.copy(selectedHistoryDate = date) }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { roomApi.getPlaylistMusics("NeteaseCloudMusic", playlistId, 1) }
+            runCatching { roomApi.getDailyHistorySongs(date) }
+                .onSuccess { resp -> _uiState.update { it.copy(dailyHistorySongs = resp.songs) } }
+                .onFailure { showToast("读取历史日推失败") }
+        }
+    }
+
+    fun loadMyPlaylists(apiName: String = _uiState.value.activePlaylistService) {
+        val roomApi = api ?: return
+        _uiState.update { it.copy(activePlaylistService = apiName, selectedPlaylistId = null, selectedPlaylistSongs = emptyList()) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.getMyPlaylists(apiName) }
+                .onSuccess { list -> _uiState.update { it.copy(playlists = list) } }
+                .onFailure { showToast("读取 $apiName 歌单需先绑定对应账号") }
+        }
+    }
+
+    fun loadPlaylistSongs(playlistId: String, apiName: String = _uiState.value.activePlaylistService) {
+        val roomApi = api ?: return
+        _uiState.update { it.copy(selectedPlaylistId = playlistId) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.getPlaylistMusics(apiName, playlistId, 1) }
                 .onSuccess { songs -> _uiState.update { it.copy(selectedPlaylistSongs = songs) } }
                 .onFailure { showToast("读取歌单曲目失败") }
         }
     }
 
-    // --- Netease QR Login ---
+    /**
+     * 上传本地音频文件（可选附带 .lrc 歌词）到 POST /api/local-tracks
+     */
+    fun uploadLocalTrack(audioUri: Uri, lyricUri: Uri? = null) {
+        val baseUrl = _uiState.value.connectedBaseUrl ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isUploadingLocalTrack = true) }
+            try {
+                val cr = app.contentResolver
+                val audioName = resolveFileName(audioUri) ?: "track.mp3"
+                val audioBytes = cr.openInputStream(audioUri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("无法读取音频文件")
+                val url = MusicPartyApi.normalizeBaseUrl(baseUrl) + "api/local-tracks"
+
+                val reqBuilder = Request.Builder().url(url)
+                if (lyricUri != null) {
+                    val lyricName = resolveFileName(lyricUri) ?: "lyrics.lrc"
+                    val lyricBytes = cr.openInputStream(lyricUri)?.use { it.readBytes() }
+                    val multi = MultipartBody.Builder().setType(MultipartBody.FORM)
+                        .addFormDataPart("audio", audioName, audioBytes.toRequestBody("application/octet-stream".toMediaTypeOrNull()))
+                    if (lyricBytes != null) {
+                        multi.addFormDataPart("lyrics", lyricName, lyricBytes.toRequestBody("text/plain".toMediaTypeOrNull()))
+                    }
+                    reqBuilder.post(multi.build())
+                } else {
+                    val encodedName = URLEncoder.encode(audioName, "UTF-8").replace("+", "%20")
+                    reqBuilder
+                        .header("X-Track-Filename", encodedName)
+                        .post(audioBytes.toRequestBody("application/octet-stream".toMediaTypeOrNull()))
+                }
+
+                app.okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("HTTP ${resp.code}")
+                    }
+                }
+                _uiState.update { it.copy(isUploadingLocalTrack = false) }
+                showToast("本地曲目已加入待播：$audioName")
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(isUploadingLocalTrack = false) }
+                showToast("本地上传失败：${t.localizedMessage ?: "请检查文件格式"}")
+            }
+        }
+    }
+
+    private fun resolveFileName(uri: Uri): String? {
+        return runCatching {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
+    }
+
+    // --- Downloads (Room Owner) ---
+
+    fun loadDownloadsAndJobs() {
+        val roomApi = api ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val lib = runCatching { roomApi.getDownloads() }.getOrNull()
+            val songs = lib?.tracks?.mapIndexed { i, t -> if (t.id.isBlank()) t.copy(id = lib.ids.getOrElse(i) { "$i" }) else t }.orEmpty()
+            val jobs = runCatching { roomApi.getDownloadJobs() }.getOrDefault(emptyList())
+            _uiState.update { it.copy(downloadedSongs = songs, downloadJobs = jobs) }
+        }
+    }
+
+    fun requestSongDownload(songId: String) {
+        val roomApi = api ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.requestDownload(listOf(songId)) }
+                .onSuccess {
+                    showToast("已提交服务器端下载任务")
+                    loadDownloadsAndJobs()
+                }
+                .onFailure { showToast("下载请求失败（仅房主可用）") }
+        }
+    }
+
+    // --- Multi-Platform Binding & Netease QR ---
+
+    fun loadMusicServicesAndBindInfo() {
+        val roomApi = api ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val services = runCatching { roomApi.getMusicServices() }.getOrDefault(listOf("NeteaseCloudMusic"))
+            val binds = runCatching { roomApi.getBindInfo() }.getOrDefault(emptyMap())
+            _uiState.update { it.copy(musicServices = services, bindInfo = binds) }
+        }
+    }
+
+    fun searchPlatformUsers(apiName: String, keyword: String) {
+        val roomApi = api ?: return
+        val q = keyword.trim()
+        if (q.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingPlatformUser = true) }
+            runCatching { withContext(Dispatchers.IO) { roomApi.searchPlatformUser(apiName, q) } }
+                .onSuccess { users ->
+                    _uiState.update { it.copy(isSearchingPlatformUser = false, platformSearchResults = users) }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isSearchingPlatformUser = false) }
+                    showToast("搜索账号失败")
+                }
+        }
+    }
+
+    fun bindPlatformAccount(apiName: String, identifier: String) {
+        val roomApi = api ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.bindPlatformAccount(apiName, identifier) }
+                .onSuccess {
+                    showToast("已绑定 $apiName 账号")
+                    loadMusicServicesAndBindInfo()
+                }
+                .onFailure { showToast("绑定失败") }
+        }
+    }
+
+    fun setNeteaseListeningSync(enabled: Boolean) {
+        val roomApi = api ?: return
+        val account = _uiState.value.neteaseStatus.account ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.setNeteaseListeningSync(ListeningSyncRequest(account, enabled)) }
+                .onSuccess {
+                    _uiState.update { st ->
+                        st.copy(neteaseStatus = st.neteaseStatus.copy(syncEnabled = enabled))
+                    }
+                    showToast(if (enabled) "已开启网易云听歌打卡同步" else "已关闭网易云听歌同步")
+                }
+                .onFailure { showToast("同步设置更新失败") }
+        }
+    }
 
     fun refreshNeteaseStatus() {
         val roomApi = api ?: return
@@ -595,7 +1027,8 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
                             it.copy(qrBase64Image = null, qrStatusMessage = "已登录：${poll.name.orEmpty()}")
                         }
                         refreshNeteaseStatus()
-                loadAutoPlay()
+                        loadMusicServicesAndBindInfo()
+                        loadAutoPlay()
                         showToast("网易云登录成功")
                         return@launch
                     }
@@ -705,7 +1138,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        hubClient.disconnect()
+        // 注意：不在此处断开 app.hubClient，保持后台房间长连接存活！
         playbackController.release()
     }
 }
