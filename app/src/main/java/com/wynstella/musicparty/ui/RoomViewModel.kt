@@ -43,6 +43,7 @@ data class RoomUiState(
     val savedRooms: List<SavedRoom> = emptyList(),
     val lastRoomUrl: String = "",
     val forceLongPolling: Boolean = true,
+    val trustSelfSignedCert: Boolean = true,
     val isConnecting: Boolean = false,
     val connectError: String? = null,
 
@@ -113,6 +114,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
             savedRooms = prefs.getSavedRooms(),
             lastRoomUrl = prefs.getLastRoomUrl(),
             forceLongPolling = prefs.isForceLongPolling(),
+            trustSelfSignedCert = prefs.isTrustSelfSignedCert(),
             accentHex = prefs.getAccentPresetHex(),
             darkModeOverride = prefs.getDarkModeOverride(),
             audioQuality = prefs.getAudioQuality()
@@ -175,7 +177,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun connectToRoom(rawUrl: String, forceLongPolling: Boolean) {
+    fun connectToRoom(rawUrl: String, forceLongPolling: Boolean, trustSelfSigned: Boolean = true) {
         if (rawUrl.isBlank()) {
             _uiState.update { it.copy(connectError = "请输入房间地址，例如 https://music.example.com") }
             return
@@ -183,13 +185,16 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         val baseUrl = MusicPartyApi.normalizeBaseUrl(rawUrl)
         prefs.setLastRoomUrl(baseUrl)
         prefs.setForceLongPolling(forceLongPolling)
+        prefs.setTrustSelfSignedCert(trustSelfSigned)
+        app.rebuildHttpClient(trustSelfSigned)
 
         _uiState.update {
             it.copy(
                 isConnecting = true,
                 connectError = null,
                 lastRoomUrl = baseUrl,
-                forceLongPolling = forceLongPolling
+                forceLongPolling = forceLongPolling,
+                trustSelfSignedCert = trustSelfSigned
             )
         }
 
@@ -212,7 +217,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 playbackController.ensureConnected()
-                hubClient.connect(baseUrl, forceLongPolling)
+                hubClient.connect(baseUrl, forceLongPolling, trustSelfSigned)
                 refreshNeteaseStatus()
                 startListeningReporter()
             } catch (t: Throwable) {

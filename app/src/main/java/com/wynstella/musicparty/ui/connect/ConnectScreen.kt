@@ -45,11 +45,12 @@ import com.wynstella.musicparty.ui.components.AmbientBackdrop
 fun ConnectScreen(
     state: RoomUiState,
     isDark: Boolean,
-    onConnect: (String, Boolean) -> Unit,
+    onConnect: (String, Boolean, Boolean) -> Unit,
     onRemoveSaved: (String) -> Unit
 ) {
     var roomUrl by remember(state.lastRoomUrl) { mutableStateOf(state.lastRoomUrl) }
     var forceLongPolling by remember(state.forceLongPolling) { mutableStateOf(state.forceLongPolling) }
+    var trustSelfSigned by remember(state.trustSelfSignedCert) { mutableStateOf(state.trustSelfSignedCert) }
 
     AmbientBackdrop(isDark = isDark) {
         Column(
@@ -78,11 +79,12 @@ fun ConnectScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(24.dp))
 
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.72f else 0.86f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.72f else 0.88f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 tonalElevation = 2.dp
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
@@ -90,7 +92,7 @@ fun ConnectScreen(
                         value = roomUrl,
                         onValueChange = { roomUrl = it },
                         label = { Text("房间地址 (URL)") },
-                        placeholder = { Text("例如 https://music.example.com 或 http://192.168.1.10:5080") },
+                        placeholder = { Text("https://frp-arm.com:50695") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(
@@ -98,7 +100,7 @@ fun ConnectScreen(
                             imeAction = ImeAction.Go
                         ),
                         keyboardActions = KeyboardActions(
-                            onGo = { onConnect(roomUrl, forceLongPolling) }
+                            onGo = { onConnect(roomUrl, forceLongPolling, trustSelfSigned) }
                         )
                     )
 
@@ -110,9 +112,13 @@ fun ConnectScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("兼容隧道模式 (Long Polling)", style = MaterialTheme.typography.labelLarge)
                             Text(
-                                "适配 SakuraFrp 等不支持 WebSocket 升级的穿透通道",
+                                "兼容隧道模式 (Long Polling)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "适配 SakuraFrp 等 HTTP 穿透通道",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -120,6 +126,31 @@ fun ConnectScreen(
                         Switch(
                             checked = forceLongPolling,
                             onCheckedChange = { forceLongPolling = it }
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "信任自签名 / 穿透证书",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "解决自建 HTTPS 或缺失中间证书链的校验报错",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = trustSelfSigned,
+                            onCheckedChange = { trustSelfSigned = it }
                         )
                     }
 
@@ -135,7 +166,7 @@ fun ConnectScreen(
                     Spacer(Modifier.height(16.dp))
 
                     Button(
-                        onClick = { onConnect(roomUrl, forceLongPolling) },
+                        onClick = { onConnect(roomUrl, forceLongPolling, trustSelfSigned) },
                         enabled = !state.isConnecting,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
@@ -156,7 +187,7 @@ fun ConnectScreen(
             }
 
             if (state.savedRooms.isNotEmpty()) {
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(24.dp))
                 Text(
                     text = "最近访问的房间",
                     style = MaterialTheme.typography.labelLarge,
@@ -170,9 +201,10 @@ fun ConnectScreen(
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.58f else 0.78f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onConnect(room.url, forceLongPolling) }
+                                .clickable { onConnect(room.url, forceLongPolling, trustSelfSigned) }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),

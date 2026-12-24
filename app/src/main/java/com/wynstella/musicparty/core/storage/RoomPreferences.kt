@@ -44,6 +44,12 @@ class RoomPreferences(context: Context) {
         prefs.edit().putBoolean("force_long_polling", enabled).apply()
     }
 
+    fun isTrustSelfSignedCert(): Boolean = prefs.getBoolean("trust_self_signed_cert", true)
+
+    fun setTrustSelfSignedCert(enabled: Boolean) {
+        prefs.edit().putBoolean("trust_self_signed_cert", enabled).apply()
+    }
+
     fun getAccentPresetHex(): String = prefs.getString("accent_preset", "#24997a") ?: "#24997a"
 
     fun setAccentPresetHex(hex: String) {

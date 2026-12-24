@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
                         ConnectScreen(
                             state = state,
                             isDark = isDark,
-                            onConnect = { url, longPolling -> vm.connectToRoom(url, longPolling) },
+                            onConnect = { url, longPolling, trustSelfSigned -> vm.connectToRoom(url, longPolling, trustSelfSigned) },
                             onRemoveSaved = { vm.removeSavedRoom(it) }
                         )
                     }

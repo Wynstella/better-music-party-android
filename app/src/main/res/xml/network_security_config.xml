@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- 允许连接局域网或 FRP 穿透的自建 HTTP 听歌房 -->
-    <base-config cleartextTrafficPermitted="true" />
+    <!-- 允许自建局域网/FRP HTTP，并信任系统与用户安装的 CA 证书 -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
 </network-security-config>

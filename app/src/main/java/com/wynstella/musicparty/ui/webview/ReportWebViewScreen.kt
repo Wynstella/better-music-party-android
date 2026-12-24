@@ -2,6 +2,8 @@ package com.wynstella.musicparty.ui.webview
 
 import android.annotation.SuppressLint
 import android.webkit.WebView
+import android.net.http.SslError
+import android.webkit.SslErrorHandler
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,7 +46,11 @@ fun ReportWebViewScreen(
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    webViewClient = WebViewClient()
+                    webViewClient = object : WebViewClient() {
+                        override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                            handler?.proceed()
+                        }
+                    }
                     loadUrl(fullUrl)
                 }
             }

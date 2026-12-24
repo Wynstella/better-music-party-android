@@ -18,6 +18,7 @@ import com.wynstella.musicparty.core.model.RoomMember
 import com.wynstella.musicparty.core.model.TogglePlaybackResult
 import com.wynstella.musicparty.core.network.MusicPartyApi
 import com.wynstella.musicparty.core.network.RoomCookieJar
+import com.wynstella.musicparty.core.network.TlsHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -97,7 +98,7 @@ class MusicHubClient(
     private val _signals = MutableSharedFlow<HubSignal>(extraBufferCapacity = 64)
     val signals: SharedFlow<HubSignal> = _signals.asSharedFlow()
 
-    fun connect(baseUrl: String, forceLongPolling: Boolean = true) {
+    fun connect(baseUrl: String, forceLongPolling: Boolean = true, trustSelfSigned: Boolean = true) {
         disconnect()
         closed = false
 
@@ -105,6 +106,7 @@ class MusicHubClient(
         val builder = HubConnectionBuilder.create(hubUrl)
             .setHttpClientBuilderCallback { okBuilder ->
                 okBuilder.cookieJar(cookieJar)
+                TlsHelper.applyIfEnabled(okBuilder, trustSelfSigned)
             }
         if (forceLongPolling) {
             builder.withTransport(TransportEnum.LONG_POLLING)
