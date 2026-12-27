@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.max
 
 class PlaybackController(
@@ -35,10 +36,13 @@ class PlaybackController(
     private var controller: MediaController? = null
     private var tickJob: Job? = null
     private var prepareJob: Job? = null
+    private var fadeJob: Job? = null
 
     private var currentPlaybackId: String? = null
+    private var currentTrackUrl: String? = null
     private var localPaused = false
     private var localMuted = false
+    private var fadeDurationSec: Int = 0
 
     private val _positionSec = MutableStateFlow(0.0)
     val positionSec: StateFlow<Double> = _positionSec.asStateFlow()
@@ -85,10 +89,35 @@ class PlaybackController(
             val resolvedAudio = MusicPartyApi.resolveRelativeUrl(baseUrl, music.url) ?: return@launch
             val resolvedCover = MusicPartyApi.resolveRelativeUrl(baseUrl, music.coverUrl)
 
-            currentPlaybackId = music.playbackId ?: music.id
+            val incomingId = music.playbackId ?: music.id
             if (music.durationSeconds > 0) {
                 _durationSec.value = music.durationSeconds
             }
+
+            // 关键修复：若服务端重推的是当前已经在播的同一首歌（如切后台切回前台或重连同步），
+            // 绝对不再调用 setMediaItem / prepare，仅做无感状态校准，彻底消除切回前台必卡一下的问题！
+            val sameTrackAlreadyLoaded =
+                currentPlaybackId == incomingId &&
+                    currentTrackUrl == resolvedAudio &&
+                    mc.mediaItemCount > 0 &&
+                    mc.playbackState != Player.STATE_IDLE &&
+                    mc.playbackState != Player.STATE_ENDED
+
+            if (sameTrackAlreadyLoaded) {
+                val localPos = max(0.0, mc.currentPosition / 1000.0)
+                val action = clock.update(
+                    serverPositionSec = playedTimeSec,
+                    isRoomPaused = roomPaused,
+                    localPositionSec = localPos,
+                    isLocalPaused = localPaused,
+                    reason = SyncReason.STATE
+                )
+                applyClockToPlayer(mc, forceSeek = action != SyncAction.NONE)
+                return@launch
+            }
+
+            currentPlaybackId = incomingId
+            currentTrackUrl = resolvedAudio
 
             val metadata = MediaMetadata.Builder()
                 .setTitle(music.name)
@@ -102,14 +131,22 @@ class PlaybackController(
                 .build()
 
             val item = MediaItem.Builder()
-                .setMediaId(currentPlaybackId ?: music.id)
+                .setMediaId(incomingId)
                 .setUri(resolvedAudio)
                 .setMediaMetadata(metadata)
                 .build()
 
             mc.setMediaItem(item)
             mc.prepare()
-            mc.volume = if (localMuted) 0f else 1f
+            fadeJob?.cancel()
+            val fadeSec = fadeDurationSec.coerceIn(0, 6)
+            if (localMuted) {
+                mc.volume = 0f
+            } else if (fadeSec > 0 && !roomPaused && !localPaused) {
+                startSmoothFadeIn(mc, fadeSec * 1000L)
+            } else {
+                mc.volume = 1f
+            }
 
             clock.update(
                 serverPositionSec = playedTimeSec,
@@ -147,13 +184,17 @@ class PlaybackController(
             reason = SyncReason.HEARTBEAT
         )
         if (action == SyncAction.CORRECT || action == SyncAction.FORCE) {
-            mc.seekTo((clock.currentRoomPositionSec() * 1000.0).toLong())
+            val targetSec = clock.currentRoomPositionSec()
+            if (abs(localPos - targetSec) > 2.2) {
+                mc.seekTo((targetSec * 1000.0).toLong())
+            }
         }
     }
 
     fun onPlaybackStopped() {
         prepareJob?.cancel()
         currentPlaybackId = null
+        currentTrackUrl = null
         clock.reset()
         controller?.stop()
         controller?.clearMediaItems()
@@ -173,7 +214,32 @@ class PlaybackController(
         }
     }
 
+    fun setFadeSeconds(seconds: Int) {
+        fadeDurationSec = seconds.coerceIn(0, 12)
+    }
+
+    private fun startSmoothFadeIn(mc: MediaController, durationMs: Long) {
+        fadeJob?.cancel()
+        mc.volume = 0.05f
+        fadeJob = scope.launch {
+            val steps = 20
+            val stepMs = (durationMs / steps).coerceAtLeast(35L)
+            for (i in 1..steps) {
+                delay(stepMs)
+                if (localMuted) {
+                    mc.volume = 0f
+                    return@launch
+                }
+                val t = i.toFloat() / steps.toFloat()
+                // 缓动曲线（ease-out），听感自然柔和
+                mc.volume = (t * (2f - t)).coerceIn(0.05f, 1f)
+            }
+            if (!localMuted) mc.volume = 1f
+        }
+    }
+
     fun toggleMute() {
+        fadeJob?.cancel()
         localMuted = !localMuted
         _isMuted.value = localMuted
         controller?.volume = if (localMuted) 0f else 1f
@@ -223,7 +289,8 @@ class PlaybackController(
                     val dur = mc.duration
                     if (dur > 0) _durationSec.value = dur / 1000.0
                 }
-                delay(200L)
+                // 60ms 高频采样，为逐字歌词提供丝滑低延迟基准时钟
+                delay(60L)
             }
         }
     }
@@ -231,6 +298,7 @@ class PlaybackController(
     fun release() {
         tickJob?.cancel()
         prepareJob?.cancel()
+        fadeJob?.cancel()
         controller?.release()
         controller = null
     }

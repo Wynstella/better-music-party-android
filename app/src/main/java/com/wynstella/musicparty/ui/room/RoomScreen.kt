@@ -1,17 +1,39 @@
 package com.wynstella.musicparty.ui.room
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -23,9 +45,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -35,6 +54,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -72,9 +92,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -91,12 +115,18 @@ import com.wynstella.musicparty.ui.catalog.CatalogPage
 import com.wynstella.musicparty.ui.catalog.DetailOverlayHost
 import com.wynstella.musicparty.ui.chat.ChatPage
 import com.wynstella.musicparty.ui.components.AmbientBackdrop
+import com.wynstella.musicparty.ui.components.FullscreenKaraokeLyrics
+import com.wynstella.musicparty.ui.components.MiniKaraokeLyric
+import com.wynstella.musicparty.ui.components.rememberInterpolatedPositionSec
 import com.wynstella.musicparty.ui.profile.SettingsPage
 import com.wynstella.musicparty.ui.queue.QueuePage
 import com.wynstella.musicparty.ui.theme.LocalCoverPalette
 import com.wynstella.musicparty.ui.theme.MusicPartyFonts
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.sin
 
 @Composable
 fun RoomScreen(
@@ -110,6 +140,21 @@ fun RoomScreen(
     val scope = rememberCoroutineScope()
     val palette = LocalCoverPalette.current
 
+    // 安卓系统返回手势优先级：关闭详情层栈 -> 退出全屏歌词 -> 返回播放页
+    BackHandler(enabled = state.detailStack.isNotEmpty() || showLyricsOnPlayer || rootPagerState.currentPage != 0) {
+        when {
+            state.detailStack.isNotEmpty() -> vm.popDetail()
+            showLyricsOnPlayer -> showLyricsOnPlayer = false
+            rootPagerState.currentPage != 0 -> scope.launch { rootPagerState.animateScrollToPage(0) }
+        }
+    }
+
+    LaunchedEffect(rootPagerState.currentPage) {
+        if (rootPagerState.currentPage == 3) {
+            vm.markChatRead()
+        }
+    }
+
     LaunchedEffect(state.toastMessage) {
         val msg = state.toastMessage
         if (!msg.isNullOrBlank()) {
@@ -118,9 +163,26 @@ fun RoomScreen(
         }
     }
 
-    val activeLyricIndex = remember(state.lyrics, state.positionSec, state.displayPrefs.lyricOffsetSec) {
-        LyricParser.findActiveIndex(state.lyrics, state.positionSec + state.displayPrefs.lyricOffsetSec)
+    // 60/120fps 帧级插值播放时钟，驱动逐字歌词丝滑扫光
+    val smoothPositionSec by rememberInterpolatedPositionSec(
+        positionSec = state.positionSec,
+        isPlaying = state.isPlaying && !state.roomPaused && !state.isLocalPaused,
+        offsetSec = state.displayPrefs.lyricOffsetSec
+    )
+
+    val activeLyricIndex = remember(state.lyrics, smoothPositionSec) {
+        LyricParser.findActiveIndex(state.lyrics, smoothPositionSec)
     }
+
+    val statusDotColor by animateColorAsState(
+        targetValue = when {
+            state.isHubConnected -> Color(0xFF2ED573)
+            state.isReconnecting -> Color(0xFFFFA502)
+            else -> Color(0xFFFF4757)
+        },
+        animationSpec = tween(350),
+        label = "statusDot"
+    )
 
     AmbientBackdrop(
         isDark = isDark,
@@ -134,7 +196,7 @@ fun RoomScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-                // 1. 极简顶栏（连接状态点、人数/昵称、DAC徽标、瞬时同步重连）
+                // 1. 极简顶栏（平滑状态点、人数/昵称、DAC徽标、歌词切换与瞬时同步）
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -145,15 +207,14 @@ fun RoomScreen(
                         modifier = Modifier
                             .size(9.dp)
                             .clip(CircleShape)
-                            .background(
-                                when {
-                                    state.isHubConnected -> Color(0xFF2ED573)
-                                    state.isReconnecting -> Color(0xFFFFA502)
-                                    else -> Color(0xFFFF4757)
-                                }
-                            )
+                            .background(statusDotColor)
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(7.dp))
+                    MiniEqualizerBars(
+                        active = state.isPlaying && !state.roomPaused && !state.isLocalPaused,
+                        color = palette.glow
+                    )
+                    Spacer(Modifier.width(7.dp))
                     Text(
                         text = buildString {
                             append("${max(1, state.onlineUsers.size)} · ${state.currentUser?.name.orEmpty()}")
@@ -176,7 +237,7 @@ fun RoomScreen(
                             },
                             modifier = Modifier
                                 .padding(end = 4.dp)
-                                .clickable { scope.launch { rootPagerState.animateScrollToPage(4) } }
+                                .springBounceClick { scope.launch { rootPagerState.animateScrollToPage(4) } }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -194,7 +255,11 @@ fun RoomScreen(
                         }
                     }
 
-                    if (rootPagerState.currentPage == 0) {
+                    AnimatedVisibility(
+                        visible = rootPagerState.currentPage == 0,
+                        enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.85f),
+                        exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.85f)
+                    ) {
                         IconButton(onClick = { showLyricsOnPlayer = !showLyricsOnPlayer }) {
                             Icon(
                                 imageVector = if (showLyricsOnPlayer) Icons.Rounded.Album else Icons.Rounded.Lyrics,
@@ -217,94 +282,153 @@ fun RoomScreen(
                         .weight(1f)
                         .fillMaxWidth()
                 ) { page ->
-                    when (page) {
-                        0 -> PlayerPage(
-                            state = state,
-                            showLyrics = showLyricsOnPlayer,
-                            activeLyricIndex = activeLyricIndex,
-                            onToggleLyrics = { showLyricsOnPlayer = !showLyricsOnPlayer },
-                            vm = vm
-                        )
-                        1 -> CatalogPage(state = state, isDark = isDark, vm = vm)
-                        2 -> QueuePage(state = state, isDark = isDark, vm = vm)
-                        3 -> ChatPage(state = state, isDark = isDark, vm = vm)
-                        4 -> SettingsPage(
-                            state = state,
-                            isDark = isDark,
-                            vm = vm,
-                            onOpenWebView = { path, title -> vm.openWebView(path, title) }
-                        )
+                    val pageOffset = abs(
+                        (rootPagerState.currentPage - page) + rootPagerState.currentPageOffsetFraction
+                    ).coerceIn(0f, 1f)
+                    val pageScale = 1f - 0.055f * pageOffset
+                    val pageAlpha = 1f - 0.28f * pageOffset
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = pageScale
+                                scaleY = pageScale
+                                alpha = pageAlpha
+                            }
+                    ) {
+                        when (page) {
+                            0 -> PlayerPage(
+                                state = state,
+                                showLyrics = showLyricsOnPlayer,
+                                smoothPositionSec = smoothPositionSec,
+                                activeLyricIndex = activeLyricIndex,
+                                onToggleLyrics = { showLyricsOnPlayer = !showLyricsOnPlayer },
+                                vm = vm
+                            )
+                            1 -> CatalogPage(state = state, isDark = isDark, vm = vm)
+                            2 -> QueuePage(state = state, isDark = isDark, vm = vm)
+                            3 -> ChatPage(state = state, isDark = isDark, vm = vm)
+                            4 -> SettingsPage(
+                                state = state,
+                                isDark = isDark,
+                                vm = vm,
+                                onOpenWebView = { path, title -> vm.openWebView(path, title) }
+                            )
+                        }
                     }
                 }
 
-                // 3. 底部五键悬浮胶囊导航栏（点击横向平滑切换页面）
+                // 3. 底部五键悬浮玻璃胶囊导航栏（跟手流体滑行指示胶囊 + 弹性拉伸形变）
                 Surface(
                     shape = RoundedCornerShape(30.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.56f else 0.80f),
-                    tonalElevation = 3.dp,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.54f else 0.82f),
+                    border = BorderStroke(
+                        width = 0.8.dp,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isDark) 0.12f else 0.08f)
+                    ),
+                    tonalElevation = 4.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    Row(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
-                        BottomNavIcon(
-                            selected = rootPagerState.currentPage == 0,
-                            accent = palette.glow,
-                            ink = palette.ink,
-                            onClick = { scope.launch { rootPagerState.animateScrollToPage(0) } }
-                        ) {
-                            Icon(Icons.Rounded.MusicNote, contentDescription = "播放")
-                        }
-                        BottomNavIcon(
-                            selected = rootPagerState.currentPage == 1,
-                            accent = palette.glow,
-                            ink = palette.ink,
-                            onClick = { scope.launch { rootPagerState.animateScrollToPage(1) } }
-                        ) {
-                            Icon(Icons.Rounded.Search, contentDescription = "点歌")
-                        }
-                        BottomNavIcon(
-                            selected = rootPagerState.currentPage == 2,
-                            accent = palette.glow,
-                            ink = palette.ink,
-                            onClick = { scope.launch { rootPagerState.animateScrollToPage(2) } }
-                        ) {
-                            BadgedBox(badge = {
-                                if (state.queue.isNotEmpty()) {
-                                    Badge { Text("${state.queue.size}") }
+                        val slotWidth = maxWidth / 5f
+                        val indicatorWidth = 52.dp
+                        val pagerPos = (rootPagerState.currentPage + rootPagerState.currentPageOffsetFraction).coerceIn(0f, 4f)
+                        val frac = pagerPos - pagerPos.toInt()
+                        val stretchX = 1f + sin(frac * PI).toFloat() * 0.16f
+                        val indicatorX = slotWidth * pagerPos + (slotWidth - indicatorWidth) / 2f
+
+                        Box(
+                            modifier = Modifier
+                                .offset(x = indicatorX)
+                                .size(width = indicatorWidth, height = 44.dp)
+                                .graphicsLayer {
+                                    scaleX = stretchX
+                                    scaleY = 1f - (stretchX - 1f) * 0.25f
                                 }
-                            }) {
-                                Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "队列")
+                                .clip(CircleShape)
+                                .background(palette.glow)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BottomNavIcon(
+                                selected = rootPagerState.currentPage == 0,
+                                ink = palette.ink,
+                                modifier = Modifier.weight(1f),
+                                onClick = { scope.launch { rootPagerState.animateScrollToPage(0) } }
+                            ) {
+                                Icon(Icons.Rounded.MusicNote, contentDescription = "播放")
                             }
-                        }
-                        BottomNavIcon(
-                            selected = rootPagerState.currentPage == 3,
-                            accent = palette.glow,
-                            ink = palette.ink,
-                            onClick = { scope.launch { rootPagerState.animateScrollToPage(3) } }
-                        ) {
-                            Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = "动态")
-                        }
-                        BottomNavIcon(
-                            selected = rootPagerState.currentPage == 4,
-                            accent = palette.glow,
-                            ink = palette.ink,
-                            onClick = { scope.launch { rootPagerState.animateScrollToPage(4) } }
-                        ) {
-                            Icon(Icons.Rounded.Tune, contentDescription = "设置")
+                            BottomNavIcon(
+                                selected = rootPagerState.currentPage == 1,
+                                ink = palette.ink,
+                                modifier = Modifier.weight(1f),
+                                onClick = { scope.launch { rootPagerState.animateScrollToPage(1) } }
+                            ) {
+                                Icon(Icons.Rounded.Search, contentDescription = "点歌")
+                            }
+                            BottomNavIcon(
+                                selected = rootPagerState.currentPage == 2,
+                                ink = palette.ink,
+                                modifier = Modifier.weight(1f),
+                                onClick = { scope.launch { rootPagerState.animateScrollToPage(2) } }
+                            ) {
+                                BadgedBox(badge = {
+                                    if (state.queue.isNotEmpty()) {
+                                        Badge { Text("${state.queue.size}") }
+                                    }
+                                }) {
+                                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "队列")
+                                }
+                            }
+                            BottomNavIcon(
+                                selected = rootPagerState.currentPage == 3,
+                                ink = palette.ink,
+                                modifier = Modifier.weight(1f),
+                                onClick = { scope.launch { rootPagerState.animateScrollToPage(3) } }
+                            ) {
+                                BadgedBox(badge = {
+                                    if (state.unreadChatCount > 0 && rootPagerState.currentPage != 3) {
+                                        Badge { Text("${state.unreadChatCount}") }
+                                    }
+                                }) {
+                                    Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = "动态")
+                                }
+                            }
+                            BottomNavIcon(
+                                selected = rootPagerState.currentPage == 4,
+                                ink = palette.ink,
+                                modifier = Modifier.weight(1f),
+                                onClick = { scope.launch { rootPagerState.animateScrollToPage(4) } }
+                            ) {
+                                Icon(Icons.Rounded.Tune, contentDescription = "设置")
+                            }
                         }
                     }
                 }
             }
 
-            // 作者 / 专辑 / 歌曲详情全屏叠加层
-            if (state.detailStack.isNotEmpty()) {
+            // 作者 / 专辑 / 歌曲详情全屏叠加层（平滑上滑入场动效）
+            AnimatedVisibility(
+                visible = state.detailStack.isNotEmpty(),
+                enter = slideInVertically(
+                    initialOffsetY = { it / 5 },
+                    animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
+                ) + fadeIn(tween(220)),
+                exit = slideOutVertically(
+                    targetOffsetY = { it / 5 },
+                    animationSpec = tween(180)
+                ) + fadeOut(tween(160))
+            ) {
                 DetailOverlayHost(state = state, isDark = isDark, vm = vm)
             }
 
@@ -322,19 +446,34 @@ fun RoomScreen(
 @Composable
 private fun BottomNavIcon(
     selected: Boolean,
-    accent: Color,
     ink: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     icon: @Composable () -> Unit
 ) {
+    val fg by animateColorAsState(
+        targetValue = if (selected) ink else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+        animationSpec = tween(220),
+        label = "navFg"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.08f else 0.96f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        label = "navScale"
+    )
+
     Surface(
         shape = CircleShape,
-        color = if (selected) accent else Color.Transparent,
-        contentColor = if (selected) ink else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-        modifier = Modifier
-            .size(46.dp)
+        color = Color.Transparent,
+        contentColor = fg,
+        modifier = modifier
+            .height(44.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .springBounceClick(onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {
             icon()
@@ -346,11 +485,13 @@ private fun BottomNavIcon(
 private fun PlayerPage(
     state: RoomUiState,
     showLyrics: Boolean,
+    smoothPositionSec: Double,
     activeLyricIndex: Int,
     onToggleLyrics: () -> Unit,
     vm: RoomViewModel
 ) {
     val palette = LocalCoverPalette.current
+    val paused = if (state.isRoomOwner) state.roomPaused else state.isLocalPaused
 
     Column(
         modifier = Modifier
@@ -364,22 +505,33 @@ private fun PlayerPage(
         ) {
             AnimatedContent(
                 targetState = showLyrics,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                transitionSpec = {
+                    (fadeIn(tween(300)) + scaleIn(
+                        initialScale = 0.95f,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+                    )) togetherWith (fadeOut(tween(200)) + scaleOut(targetScale = 0.96f))
+                },
                 label = "playerMode"
             ) { lyricsMode ->
                 if (!lyricsMode) {
                     CoverStage(
                         state = state,
+                        isPlayingActive = !paused && state.isPlaying,
                         activeLyric = state.lyrics.getOrNull(activeLyricIndex),
+                        smoothPositionSec = smoothPositionSec,
                         onToggleLyrics = onToggleLyrics,
                         vm = vm
                     )
                 } else {
-                    LyricsStage(
+                    FullscreenKaraokeLyrics(
                         lyrics = state.lyrics,
                         activeIndex = activeLyricIndex,
+                        smoothPositionSec = smoothPositionSec,
                         prefs = state.displayPrefs,
-                        onTapExit = onToggleLyrics
+                        canSeek = state.isRoomOwner,
+                        onSeekTo = { vm.seekRoomTo(it) },
+                        onTapExit = onToggleLyrics,
+                        onUpdatePrefs = { vm.updateDisplayPrefs(it) }
                     )
                 }
             }
@@ -395,7 +547,7 @@ private fun PlayerPage(
 
         Spacer(Modifier.height(6.dp))
 
-        // 播控栏
+        // 播控栏（弹性按压微交互）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -403,12 +555,21 @@ private fun PlayerPage(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val likeTint by animateColorAsState(
+                targetValue = if (state.hasLikedRoomSong) palette.glow else MaterialTheme.colorScheme.onBackground,
+                animationSpec = tween(250),
+                label = "likeTint"
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { vm.likeCurrentSong() }) {
+                HaloPulseActionButton(
+                    active = state.hasLikedRoomSong,
+                    haloColor = palette.glow,
+                    onClick = { vm.likeCurrentSong() }
+                ) {
                     Icon(
                         imageVector = if (state.hasLikedRoomSong) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
                         contentDescription = "点赞",
-                        tint = if (state.hasLikedRoomSong) palette.glow else MaterialTheme.colorScheme.onBackground
+                        tint = likeTint
                     )
                 }
                 if (state.likeCount > 0) {
@@ -423,33 +584,72 @@ private fun PlayerPage(
                 )
             }
 
+            val playBtnScale by animateFloatAsState(
+                targetValue = if (paused) 0.96f else 1.03f,
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
+                label = "playScale"
+            )
             FilledIconButton(
                 onClick = {
                     if (state.isRoomOwner) vm.toggleRoomPlayback() else vm.toggleLocalPause()
                 },
-                modifier = Modifier.size(62.dp),
+                modifier = Modifier
+                    .size(64.dp)
+                    .graphicsLayer {
+                        scaleX = playBtnScale
+                        scaleY = playBtnScale
+                    },
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = palette.glow,
                     contentColor = palette.ink
                 )
             ) {
-                val paused = if (state.isRoomOwner) state.roomPaused else state.isLocalPaused
-                Icon(
-                    imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                    contentDescription = "播放/暂停",
-                    modifier = Modifier.size(32.dp)
-                )
+                AnimatedContent(
+                    targetState = paused,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.78f)) togetherWith
+                            (fadeOut(tween(140)) + scaleOut(targetScale = 0.78f))
+                    },
+                    label = "playIcon"
+                ) { isPaused ->
+                    Icon(
+                        imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = "播放/暂停",
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
             }
 
-            IconButton(onClick = { vm.nextSong() }) {
+            val skipNudge = remember { Animatable(0f) }
+            val skipScope = rememberCoroutineScope()
+            IconButton(
+                onClick = {
+                    skipScope.launch {
+                        skipNudge.snapTo(0f)
+                        skipNudge.animateTo(18f, tween(90))
+                        skipNudge.animateTo(0f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium))
+                    }
+                    vm.nextSong()
+                },
+                modifier = Modifier.graphicsLayer { translationX = skipNudge.value }
+            ) {
                 Icon(Icons.Rounded.SkipNext, contentDescription = "切歌", modifier = Modifier.size(28.dp))
             }
 
-            IconButton(onClick = { vm.toggleNeteaseFavorite() }) {
+            val favTint by animateColorAsState(
+                targetValue = if (state.isNeteaseFavorited) Color(0xFFFF4D6D) else MaterialTheme.colorScheme.onBackground,
+                animationSpec = tween(250),
+                label = "favTint"
+            )
+            HaloPulseActionButton(
+                active = state.isNeteaseFavorited,
+                haloColor = Color(0xFFFF4D6D),
+                onClick = { vm.toggleNeteaseFavorite() }
+            ) {
                 Icon(
                     imageVector = if (state.isNeteaseFavorited) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = "红心",
-                    tint = if (state.isNeteaseFavorited) Color(0xFFFF4D6D) else MaterialTheme.colorScheme.onBackground
+                    tint = favTint
                 )
             }
         }
@@ -460,13 +660,28 @@ private fun PlayerPage(
 @Composable
 private fun CoverStage(
     state: RoomUiState,
+    isPlayingActive: Boolean,
     activeLyric: LyricLine?,
+    smoothPositionSec: Double,
     onToggleLyrics: () -> Unit,
     vm: RoomViewModel
 ) {
     val music = state.nowPlaying
+    val palette = LocalCoverPalette.current
     val baseUrl = state.connectedBaseUrl.orEmpty()
     val resolvedCover = MusicPartyApi.resolveRelativeUrl(baseUrl, music?.coverUrl)
+
+    // 播放/暂停呼吸缩放与柔光投影动效（类 Apple Music / 网页端唱片呼吸感）
+    val coverScale by animateFloatAsState(
+        targetValue = if (isPlayingActive) 1.0f else 0.90f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessLow),
+        label = "coverBreath"
+    )
+    val coverShadow by animateDpAsState(
+        targetValue = if (isPlayingActive) 28.dp else 10.dp,
+        animationSpec = tween(420),
+        label = "coverShadow"
+    )
 
     Column(
         modifier = Modifier
@@ -479,48 +694,77 @@ private fun CoverStage(
             modifier = Modifier
                 .fillMaxWidth(0.76f)
                 .aspectRatio(1f)
-                .shadow(24.dp, RoundedCornerShape(26.dp))
+                .graphicsLayer {
+                    scaleX = coverScale
+                    scaleY = coverScale
+                }
+                .shadow(
+                    elevation = coverShadow,
+                    shape = RoundedCornerShape(26.dp),
+                    ambientColor = palette.glow.copy(alpha = 0.55f),
+                    spotColor = palette.glow.copy(alpha = 0.55f)
+                )
                 .clip(RoundedCornerShape(26.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                .clickable(onClick = onToggleLyrics),
+                .springBounceClick(onClick = onToggleLyrics),
             contentAlignment = Alignment.Center
         ) {
-            if (!resolvedCover.isNullOrBlank()) {
-                AsyncImage(
-                    model = resolvedCover,
-                    contentDescription = music?.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Text(
-                    text = "♪",
-                    fontSize = 58.sp,
-                    fontFamily = MusicPartyFonts.displaySerifBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            AnimatedContent(
+                targetState = resolvedCover,
+                transitionSpec = {
+                    (fadeIn(tween(380)) + scaleIn(initialScale = 0.93f, animationSpec = spring(dampingRatio = 0.82f))) togetherWith
+                        (fadeOut(tween(240)) + scaleOut(targetScale = 1.04f))
+                },
+                label = "coverCrossfade"
+            ) { url ->
+                if (!url.isNullOrBlank()) {
+                    AsyncImage(
+                        model = url,
+                        contentDescription = music?.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "♪",
+                            fontSize = 58.sp,
+                            fontFamily = MusicPartyFonts.displaySerifBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
 
         Spacer(Modifier.height(22.dp))
 
-        // 更大、真正加粗的衬线主标题（点击打开歌曲详情）
-        Text(
-            text = music?.name ?: "等待点歌…",
-            fontFamily = MusicPartyFonts.displaySerifBold,
-            fontWeight = FontWeight.Bold,
-            fontSize = 31.sp,
-            lineHeight = 38.sp,
-            letterSpacing = (-0.4).sp,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(enabled = music != null && music.id.isNotBlank()) {
-                    music?.let { vm.openSongDetail(it.id, it.name) }
-                }
-        )
+        // 更大、真正加粗的衬线主标题（切歌时轻盈上浮显现，点击打开歌曲详情）
+        AnimatedContent(
+            targetState = music?.name ?: "等待点歌…",
+            transitionSpec = {
+                (fadeIn(tween(300)) + slideInVertically(initialOffsetY = { 22 })) togetherWith
+                    (fadeOut(tween(180)) + slideOutVertically(targetOffsetY = { -18 }))
+            },
+            label = "trackTitleMotion"
+        ) { titleText ->
+            Text(
+                text = titleText,
+                fontFamily = MusicPartyFonts.displaySerifBold,
+                fontWeight = FontWeight.Bold,
+                fontSize = 31.sp,
+                lineHeight = 38.sp,
+                letterSpacing = (-0.4).sp,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = music != null && music.id.isNotBlank()) {
+                        music?.let { vm.openSongDetail(it.id, it.name) }
+                    }
+            )
+        }
 
         Spacer(Modifier.height(8.dp))
 
@@ -538,7 +782,7 @@ private fun CoverStage(
                             text = ref.name,
                             fontFamily = MusicPartyFonts.uiSansSemiBold,
                             fontSize = 14.5.sp,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.82f),
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.84f),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { vm.openArtistDetail(ref.id, ref.name) }
@@ -558,7 +802,7 @@ private fun CoverStage(
                         text = music.displayArtists,
                         fontFamily = MusicPartyFonts.uiSansSemiBold,
                         fontSize = 14.5.sp,
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.82f)
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.84f)
                     )
                 }
 
@@ -584,137 +828,74 @@ private fun CoverStage(
                     )
                 }
             }
+
+            if (state.enqueuerName.isNotBlank() || state.isRoomOwner) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (state.enqueuerName.isNotBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.34f)
+                        ) {
+                            Text(
+                                text = "由 ${state.enqueuerName} 点播",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    if (state.isRoomOwner && music.id.isNotBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.glow.copy(alpha = 0.22f),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { vm.requestSongDownload(music.id, music.name) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Download,
+                                    contentDescription = "下载到曲库",
+                                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.86f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "存曲库",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.86f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
-        // 加粗的迷你同步歌词（点击进入全屏歌词）
+        // 60/120fps 逐字扫光迷你歌词（轻点进入全屏逐字歌词）
         AnimatedContent(
             targetState = activeLyric,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
-            label = "miniLyric"
+            transitionSpec = {
+                (fadeIn(tween(240)) + slideInVertically(initialOffsetY = { 16 })) togetherWith
+                    (fadeOut(tween(180)) + slideOutVertically(targetOffsetY = { -16 }))
+            },
+            label = "miniKaraokeLyric"
         ) { line ->
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleLyrics)
-            ) {
-                if (line != null) {
-                    if (state.displayPrefs.showOriginal) {
-                        Text(
-                            text = line.text,
-                            fontFamily = MusicPartyFonts.uiSansBold,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.96f)
-                        )
-                    }
-                    if (state.displayPrefs.showTranslation && !line.translation.isNullOrBlank()) {
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = line.translation,
-                            fontFamily = MusicPartyFonts.uiSansSemiBold,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.5.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.68f)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LyricsStage(
-    lyrics: List<LyricLine>,
-    activeIndex: Int,
-    prefs: com.wynstella.musicparty.core.model.DisplayPrefs,
-    onTapExit: () -> Unit
-) {
-    if (lyrics.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(onClick = onTapExit),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                "暂无歌词（点按返回封面）",
-                fontFamily = MusicPartyFonts.uiSansSemiBold,
-                fontSize = 17.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            MiniKaraokeLyric(
+                line = line,
+                smoothPositionSec = smoothPositionSec,
+                prefs = state.displayPrefs,
+                onClick = onToggleLyrics
             )
-        }
-        return
-    }
-
-    val listState = rememberLazyListState()
-    LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0) {
-            listState.animateScrollToItem(max(0, activeIndex - 2))
-        }
-    }
-
-    LazyColumn(
-        state = listState,
-        contentPadding = PaddingValues(vertical = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(onClick = onTapExit)
-    ) {
-        itemsIndexed(lyrics) { idx, line ->
-            val isActive = idx == activeIndex
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                val scale = prefs.lyricSize
-                if (prefs.showOriginal) {
-                    Text(
-                        text = line.text,
-                        fontFamily = if (isActive) MusicPartyFonts.uiSansBold else MusicPartyFonts.uiSansSemiBold,
-                        fontSize = (if (isActive) 25f else 18f).times(scale).sp,
-                        lineHeight = (if (isActive) 34f else 26f).times(scale).sp,
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        color = if (isActive) MaterialTheme.colorScheme.onBackground
-                        else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.44f)
-                    )
-                }
-                if (prefs.showTranslation && !line.translation.isNullOrBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = line.translation,
-                        fontFamily = MusicPartyFonts.uiSansSemiBold,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = (if (isActive) 15.5f else 13.5f).times(scale).sp,
-                        textAlign = TextAlign.Center,
-                        color = if (isActive) MaterialTheme.colorScheme.onBackground.copy(alpha = 0.86f)
-                        else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.38f)
-                    )
-                }
-                if (prefs.showRoman && !line.roman.isNullOrBlank()) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = line.roman,
-                        fontFamily = MusicPartyFonts.uiSans,
-                        fontSize = (12f * scale).sp,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.48f)
-                    )
-                }
-            }
         }
     }
 }
@@ -765,9 +946,137 @@ private fun ProgressSection(
     }
 }
 
+private fun Modifier.springBounceClick(
+    pressedScale: Float = 0.94f,
+    onClick: () -> Unit
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+        label = "bounceClick"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick
+        )
+}
+
 private fun formatTime(seconds: Double): String {
     val total = max(0, seconds.toInt())
     val m = total / 60
     val s = total % 60
     return "%02d:%02d".format(m, s)
+}
+
+
+/**
+ * 激活时触发弹性爆发缩放 + 同心光晕扩散环的触感微交互按钮
+ */
+@Composable
+private fun HaloPulseActionButton(
+    active: Boolean,
+    haloColor: Color,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val iconScale = remember { Animatable(1f) }
+    val haloProgress = remember { Animatable(0f) }
+    var prevActive by remember { mutableStateOf(active) }
+
+    LaunchedEffect(active) {
+        val justActivated = !prevActive && active
+        prevActive = active
+        if (justActivated) {
+            iconScale.snapTo(0.84f)
+            haloProgress.snapTo(0f)
+            launch {
+                iconScale.animateTo(1.26f, tween(130))
+                iconScale.animateTo(1f, spring(dampingRatio = 0.48f, stiffness = Spring.StiffnessMedium))
+            }
+            launch {
+                haloProgress.animateTo(1f, tween(460, easing = FastOutSlowInEasing))
+                haloProgress.snapTo(0f)
+            }
+        }
+    }
+
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .drawBehind {
+                val p = haloProgress.value
+                if (p > 0.01f && p < 0.99f) {
+                    val radius = size.minDimension * (0.36f + p * 0.44f)
+                    drawCircle(
+                        color = haloColor.copy(alpha = (1f - p) * 0.55f),
+                        radius = radius,
+                        style = Stroke(width = (3.dp.toPx()) * (1f - p * 0.6f))
+                    )
+                }
+            }
+            .graphicsLayer {
+                scaleX = iconScale.value
+                scaleY = iconScale.value
+            }
+    ) {
+        content()
+    }
+}
+
+/**
+ * 顶栏 3 柱迷你实时律动均衡器（播放中柔和跳动，暂停时优雅收拢）
+ */
+@Composable
+private fun MiniEqualizerBars(
+    active: Boolean,
+    color: Color
+) {
+    val transition = rememberInfiniteTransition(label = "miniEq")
+    val b1 by transition.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "eq1"
+    )
+    val b2 by transition.animateFloat(
+        initialValue = 0.95f,
+        targetValue = 0.30f,
+        animationSpec = infiniteRepeatable(tween(540, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "eq2"
+    )
+    val b3 by transition.animateFloat(
+        initialValue = 0.40f,
+        targetValue = 0.88f,
+        animationSpec = infiniteRepeatable(tween(480, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "eq3"
+    )
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
+        modifier = Modifier.height(12.dp)
+    ) {
+        listOf(b1, b2, b3).forEach { level ->
+            val targetH by animateFloatAsState(
+                targetValue = if (active) level else 0.25f,
+                animationSpec = tween(220),
+                label = "eqBarH"
+            )
+            Box(
+                modifier = Modifier
+                    .width(2.4.dp)
+                    .height((12f * targetH).dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(color.copy(alpha = if (active) 0.92f else 0.42f))
+            )
+        }
+    }
 }

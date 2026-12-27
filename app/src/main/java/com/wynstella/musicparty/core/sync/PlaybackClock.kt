@@ -9,9 +9,9 @@ enum class SyncReason { TRACK, SEEK, STATE, HEARTBEAT }
 enum class SyncAction { NONE, FORCE, CORRECT }
 
 /**
- * 1:1 移植自 music-party/src/utils/playbackclock.ts：
- * 精确追踪房间服务端基准时钟，区分切歌(track)、房主拖动(seek)、状态切换(state)
- * 与心跳校准(heartbeat)，通过连续采样防抖避免网络抖动导致的频繁跳秒。
+ * 房间服务端时钟同步器：
+ * - 区分新切歌(TRACK)、房主拖动(SEEK)、状态同步(STATE)与心跳校准(HEARTBEAT)
+ * - 放宽心跳与状态微漂移容差，配合连续同向采样防抖，彻底杜绝网络抖动导致的“隔十几秒卡一下”
  */
 class PlaybackClock {
 
@@ -76,7 +76,8 @@ class PlaybackClock {
             SyncReason.STATE -> {
                 clearDrift()
                 val drift = abs(localPositionSec - serverPositionSec)
-                if (!isRoomPaused && !isLocalPaused && drift > 0.35) {
+                // 同曲状态同步时，仅在漂移超过 1.8 秒才做 seek，防止切前后台或重连时出现“必卡一下”
+                if (!isRoomPaused && !isLocalPaused && drift > 1.8) {
                     SyncAction.FORCE
                 } else {
                     SyncAction.NONE
@@ -90,17 +91,17 @@ class PlaybackClock {
                 }
                 val diff = serverPositionSec - localPositionSec
                 val drift = abs(diff)
-                if (drift < 2.0) {
+                if (drift < 2.6) {
                     clearDrift()
                     return SyncAction.NONE
                 }
-                if (nowMs - lastHeartbeatSampleMs < 700L) {
+                if (nowMs - lastHeartbeatSampleMs < 900L) {
                     return SyncAction.NONE
                 }
                 lastHeartbeatSampleMs = nowMs
 
                 val dir = sign(diff)
-                if (driftCount == 0 || dir != driftDirection || nowMs - driftWindowStartMs > 35_000L) {
+                if (driftCount == 0 || dir != driftDirection || nowMs - driftWindowStartMs > 40_000L) {
                     driftCount = 1
                     driftDirection = dir
                     driftWindowStartMs = nowMs
@@ -108,7 +109,7 @@ class PlaybackClock {
                     driftCount++
                 }
 
-                val requiredSamples = if (drift <= 5.0) 3 else 2
+                val requiredSamples = if (drift <= 6.0) 3 else 2
                 if (driftCount >= requiredSamples) {
                     clearDrift()
                     SyncAction.CORRECT

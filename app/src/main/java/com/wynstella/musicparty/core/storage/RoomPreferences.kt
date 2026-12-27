@@ -91,4 +91,24 @@ class RoomPreferences(context: Context) {
     fun saveDisplayPrefs(dp: DisplayPrefs) {
         prefs.edit().putString("display_prefs_v1", gson.toJson(dp)).apply()
     }
+
+    fun getRecentSearches(): List<String> {
+        val raw = prefs.getString("recent_searches_v1", null) ?: return emptyList()
+        return runCatching {
+            val type = object : TypeToken<List<String>>() {}.type
+            gson.fromJson<List<String>>(raw, type) ?: emptyList()
+        }.getOrDefault(emptyList())
+    }
+
+    fun addRecentSearch(keyword: String): List<String> {
+        val clean = keyword.trim()
+        if (clean.isBlank()) return getRecentSearches()
+        val updated = (listOf(clean) + getRecentSearches().filterNot { it.equals(clean, ignoreCase = true) }).take(8)
+        prefs.edit().putString("recent_searches_v1", gson.toJson(updated)).apply()
+        return updated
+    }
+
+    fun clearRecentSearches() {
+        prefs.edit().remove("recent_searches_v1").apply()
+    }
 }

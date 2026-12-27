@@ -99,9 +99,11 @@ data class RoomUiState(
     val queue: List<MusicOrderAction> = emptyList(),
     val history: List<PlayedSong> = emptyList(),
     val roomEvents: List<RoomEvent> = emptyList(),
+    val unreadChatCount: Int = 0,
     val onlineUsers: List<RoomMember> = emptyList(),
 
     // Search & Discovery
+    val recentSearches: List<String> = emptyList(),
     val searchKeyword: String = "",
     val searchResults: List<SearchSong> = emptyList(),
     val searchHasMore: Boolean = false,
@@ -175,7 +177,8 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
             accentHex = prefs.getAccentPresetHex(),
             darkModeOverride = prefs.getDarkModeOverride(),
             audioQuality = prefs.getAudioQuality(),
-            displayPrefs = prefs.getDisplayPrefs()
+            displayPrefs = prefs.getDisplayPrefs(),
+            recentSearches = prefs.getRecentSearches()
         )
     )
     val uiState: StateFlow<RoomUiState> = _uiState.asStateFlow()
@@ -333,25 +336,45 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         val baseUrl = _uiState.value.connectedBaseUrl ?: return
         when (signal) {
             is HubSignal.NowPlaying -> {
-                val parsedLyrics = LyricParser.parse(
-                    mainLrc = signal.music.lyrics,
-                    translatedLrc = signal.music.translatedLyrics,
-                    romanLrc = signal.music.romanLyrics
-                )
-                _uiState.update {
-                    it.copy(
-                        nowPlaying = signal.music,
-                        enqueuerName = signal.enqueuerName,
-                        roomPaused = signal.paused,
-                        likeCount = signal.likeCount,
-                        hasLikedRoomSong = signal.hasLiked,
-                        lyrics = parsedLyrics,
-                        isNeteaseFavorited = false
+                val prev = _uiState.value.nowPlaying
+                val isSameTrack = prev != null &&
+                    prev.id == signal.music.id &&
+                    prev.playbackId == signal.music.playbackId &&
+                    prev.url == signal.music.url
+
+                if (isSameTrack) {
+                    _uiState.update {
+                        it.copy(
+                            nowPlaying = signal.music,
+                            enqueuerName = signal.enqueuerName,
+                            roomPaused = signal.paused,
+                            likeCount = signal.likeCount,
+                            hasLikedRoomSong = signal.hasLiked
+                        )
+                    }
+                    playbackController.playNowPlaying(baseUrl, signal.music, signal.playedTime, signal.paused)
+                } else {
+                    val parsedLyrics = LyricParser.parse(
+                        mainLrc = signal.music.lyrics,
+                        translatedLrc = signal.music.translatedLyrics,
+                        romanLrc = signal.music.romanLyrics,
+                        wordLrc = signal.music.wordLyrics
                     )
+                    _uiState.update {
+                        it.copy(
+                            nowPlaying = signal.music,
+                            enqueuerName = signal.enqueuerName,
+                            roomPaused = signal.paused,
+                            likeCount = signal.likeCount,
+                            hasLikedRoomSong = signal.hasLiked,
+                            lyrics = parsedLyrics,
+                            isNeteaseFavorited = false
+                        )
+                    }
+                    playbackController.playNowPlaying(baseUrl, signal.music, signal.playedTime, signal.paused)
+                    extractCoverPalette(baseUrl, signal.music.coverUrl)
+                    checkNeteaseFavoriteStatus(signal.music.id)
                 }
-                playbackController.playNowPlaying(baseUrl, signal.music, signal.playedTime, signal.paused)
-                extractCoverPalette(baseUrl, signal.music.coverUrl)
-                checkNeteaseFavoriteStatus(signal.music.id)
             }
 
             is HubSignal.RoomPlaybackState -> {
@@ -394,13 +417,20 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             is HubSignal.RoomEventsBatch -> {
+                val myId = _uiState.value.currentUser?.id
                 _uiState.update { st ->
                     val merged = if (signal.isLive) {
                         (st.roomEvents + signal.events).distinctBy { it.id }.takeLast(120)
                     } else {
                         signal.events.takeLast(120)
                     }
-                    st.copy(roomEvents = merged)
+                    val newLiveChats = if (signal.isLive) {
+                        signal.events.count { it.kind == "chat" && it.userId != myId }
+                    } else 0
+                    st.copy(
+                        roomEvents = merged,
+                        unreadChatCount = (st.unreadChatCount + newLiveChats).coerceAtMost(99)
+                    )
                 }
             }
 
@@ -786,8 +816,16 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         val q = keyword.trim()
         if (q.isEmpty()) return
         val offset = if (loadMore) _uiState.value.searchResults.size else 0
+        val updatedHistory = if (!loadMore) prefs.addRecentSearch(q) else _uiState.value.recentSearches
         viewModelScope.launch {
-            _uiState.update { it.copy(isSearching = true, searchKeyword = q) }
+            _uiState.update {
+                it.copy(
+                    isSearching = true,
+                    searchKeyword = q,
+                    recentSearches = updatedHistory,
+                    searchResults = if (loadMore) it.searchResults else emptyList()
+                )
+            }
             runCatching {
                 withContext(Dispatchers.IO) { roomApi.searchNeteaseSongs(q, offset) }
             }.onSuccess { resp ->
@@ -1083,16 +1121,52 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         val roomApi = api ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { roomApi.getAutoPlay() }
-                .onSuccess { ap -> _uiState.update { it.copy(autoPlayState = ap) } }
+                .onSuccess { ap ->
+                    playbackController.setFadeSeconds(ap.fade)
+                    _uiState.update { it.copy(autoPlayState = ap) }
+                }
         }
     }
 
     fun updateAutoPlay(enabled: Boolean, radio: Boolean, fade: Int) {
         val roomApi = api ?: return
+        playbackController.setFadeSeconds(fade)
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { roomApi.setAutoPlay(radio = radio, fade = fade, enabled = enabled) }
-                .onSuccess { ap -> _uiState.update { it.copy(autoPlayState = ap) } }
+                .onSuccess { ap ->
+                    playbackController.setFadeSeconds(ap.fade)
+                    _uiState.update { it.copy(autoPlayState = ap) }
+                }
                 .onFailure { showToast("无法同步自动续播设置") }
+        }
+    }
+
+    fun clearSearchHistory() {
+        prefs.clearRecentSearches()
+        _uiState.update { it.copy(recentSearches = emptyList()) }
+    }
+
+    fun clearSelectedPlaylist() {
+        _uiState.update { it.copy(selectedPlaylistId = null, selectedPlaylistSongs = emptyList()) }
+    }
+
+    fun markChatRead() {
+        if (_uiState.value.unreadChatCount > 0) {
+            _uiState.update { it.copy(unreadChatCount = 0) }
+        }
+    }
+
+    fun enqueueBatch(songs: List<Pair<String, String>>, serviceName: String = "NeteaseCloudMusic") {
+        val batch = songs.take(10)
+        if (batch.isEmpty()) return
+        viewModelScope.launch {
+            var ok = 0
+            for ((id, _) in batch) {
+                val res = runCatching { hubClient.enqueueMusic(id, serviceName) }
+                if (res.isSuccess) ok++
+                delay(120L)
+            }
+            showToast("已批量加入待播 $ok / ${batch.size} 首")
         }
     }
 

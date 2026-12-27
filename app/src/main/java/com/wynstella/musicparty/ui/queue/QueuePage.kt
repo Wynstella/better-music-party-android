@@ -62,12 +62,28 @@ fun QueuePage(
             .fillMaxSize()
             .padding(horizontal = 16.dp)
     ) {
-        Text(
-            text = "待播与历史",
-            fontFamily = MusicPartyFonts.displaySerifBold,
-            fontSize = 24.sp,
-            modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
-        )
+        val totalQueueMin = (state.queue.sumOf { it.music.durationSeconds } / 60.0).toInt()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            Text(
+                text = "待播与历史",
+                fontFamily = MusicPartyFonts.displaySerifBold,
+                fontSize = 24.sp
+            )
+            if (state.queue.isNotEmpty() && totalQueueMin > 0) {
+                Text(
+                    text = "待播约 $totalQueueMin 分钟",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 3.dp)
+                )
+            }
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
@@ -95,13 +111,14 @@ fun QueuePage(
                     contentPadding = PaddingValues(bottom = 16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(state.queue, key = { _, item -> item.actionId }) { idx, item ->
+                    itemsIndexed(state.queue, key = { idx, item -> item.actionId.ifBlank { "q_$idx" } }) { idx, item ->
                         val music = item.music
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = cardBg,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateItem()
                                 .clickable { vm.openSongDetail(music.id, music.name) }
                         ) {
                             Row(

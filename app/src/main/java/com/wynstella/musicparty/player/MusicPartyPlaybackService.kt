@@ -12,6 +12,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -22,8 +23,9 @@ import androidx.media3.session.MediaSessionService
 import com.wynstella.musicparty.MusicPartyApp
 
 /**
- * Media3 前台播放服务（含后台网络与 CPU 保活锁）：
+ * Media3 前台播放服务（含大缓冲防抖与后台网络/CPU保活锁）：
  * - 共享主 App 的 OkHttpClient + RoomCookieJar，确保 /musicproxy 音频流携带访客 Cookie
+ * - 增大 DefaultLoadControl 预缓冲（min 15s / max 50s），抵抗穿透隧道与弱网波动
  * - 启用 C.WAKE_MODE_NETWORK + WifiLock，防止熄屏/后台时系统冻结音频流与 SignalR 长轮询
  * - 启用高精度 Float/PCM AudioSink 并联动 UsbDacExclusiveManager 实现 Android 14+ 小尾巴 Bit-Perfect 独占直通
  */
@@ -41,6 +43,16 @@ class MusicPartyPlaybackService : MediaSessionService() {
         val dataSourceFactory = OkHttpDataSource.Factory(app.okHttpClient)
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(dataSourceFactory)
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                50_000, // maxBufferMs
+                1_200,  // bufferForPlaybackMs
+                2_500   // bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -62,6 +74,7 @@ class MusicPartyPlaybackService : MediaSessionService() {
 
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)

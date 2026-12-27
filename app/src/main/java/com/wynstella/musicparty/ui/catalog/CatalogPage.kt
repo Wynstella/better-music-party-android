@@ -19,13 +19,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Description
@@ -43,6 +46,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -145,6 +149,13 @@ fun CatalogPage(
                         onValueChange = { query = it },
                         placeholder = { Text("搜索歌名、歌手或专辑…") },
                         singleLine = true,
+                        trailingIcon = if (query.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "清空", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        } else null,
                         shape = RoundedCornerShape(16.dp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { vm.searchSongs(query, false) }),
@@ -155,6 +166,36 @@ fun CatalogPage(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
                     ) {
                         Icon(Icons.Rounded.Search, contentDescription = "搜索")
+                    }
+                }
+                if (state.recentSearches.isNotEmpty() && state.searchResults.isEmpty() && !state.isSearching) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("最近搜索", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = { vm.clearSearchHistory() }) {
+                            Text("清空", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        state.recentSearches.forEach { hist ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    query = hist
+                                    vm.searchSongs(hist, false)
+                                },
+                                label = { Text(hist, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -168,7 +209,7 @@ fun CatalogPage(
                         contentPadding = PaddingValues(bottom = 16.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(state.searchResults, key = { it.id }) { song ->
+                        itemsIndexed(state.searchResults, key = { idx, s -> "sr_${s.id}_$idx" }) { _, song ->
                             CatalogSongCard(
                                 song = song,
                                 baseUrl = baseUrl,
@@ -180,6 +221,7 @@ fun CatalogPage(
                                 onOpenAlbum = song.albumId?.takeIf { it.isNotBlank() }?.let { aid ->
                                     { vm.openAlbumDetail(aid, song.album) }
                                 },
+                                onDownload = if (state.isRoomOwner) { { vm.requestSongDownload(song.id, song.name) } } else null,
                                 onEnqueue = { vm.enqueueSong(song.id, song.name) }
                             )
                         }
@@ -210,12 +252,28 @@ fun CatalogPage(
                         }
                     }
                 } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("今日推荐 (${state.dailySongs.size})", fontFamily = MusicPartyFonts.uiSansSemiBold, fontSize = 13.5.sp)
+                        FilledTonalButton(
+                            onClick = { vm.enqueueBatch(state.dailySongs.map { it.id to it.name }) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("批量点前10首", fontSize = 12.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 16.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(state.dailySongs, key = { it.id }) { song ->
+                        itemsIndexed(state.dailySongs, key = { idx, s -> "daily_${s.id}_$idx" }) { _, song ->
                             CatalogSongCard(
                                 song = song,
                                 baseUrl = baseUrl,
@@ -227,6 +285,7 @@ fun CatalogPage(
                                 onOpenAlbum = song.albumId?.takeIf { it.isNotBlank() }?.let { aid ->
                                     { vm.openAlbumDetail(aid, song.album) }
                                 },
+                                onDownload = if (state.isRoomOwner) { { vm.requestSongDownload(song.id, song.name) } } else null,
                                 onEnqueue = { vm.enqueueSong(song.id, song.name) }
                             )
                         }
@@ -269,7 +328,7 @@ fun CatalogPage(
                         contentPadding = PaddingValues(bottom = 16.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(state.dailyHistorySongs, key = { "${state.selectedHistoryDate}_${it.id}" }) { song ->
+                        itemsIndexed(state.dailyHistorySongs, key = { idx, s -> "dh_${state.selectedHistoryDate}_${s.id}_$idx" }) { _, song ->
                             CatalogSongCard(
                                 song = song,
                                 baseUrl = baseUrl,
@@ -281,6 +340,7 @@ fun CatalogPage(
                                 onOpenAlbum = song.albumId?.takeIf { it.isNotBlank() }?.let { aid ->
                                     { vm.openAlbumDetail(aid, song.album) }
                                 },
+                                onDownload = if (state.isRoomOwner) { { vm.requestSongDownload(song.id, song.name) } } else null,
                                 onEnqueue = { vm.enqueueSong(song.id, song.name) }
                             )
                         }
@@ -319,8 +379,26 @@ fun CatalogPage(
                             fontFamily = MusicPartyFonts.uiSansBold,
                             fontSize = 14.sp
                         )
-                        OutlinedButton(onClick = { vm.loadMyPlaylists(state.activePlaylistService) }) {
-                            Text("返回歌单列表")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilledTonalButton(
+                                onClick = {
+                                    vm.enqueueBatch(
+                                        state.selectedPlaylistSongs.map { it.id to it.name },
+                                        state.activePlaylistService
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("点前10首", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { vm.clearSelectedPlaylist() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("返回", fontSize = 12.sp)
+                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -329,7 +407,7 @@ fun CatalogPage(
                         contentPadding = PaddingValues(bottom = 16.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(state.selectedPlaylistSongs, key = { it.id }) { m ->
+                        itemsIndexed(state.selectedPlaylistSongs, key = { idx, s -> "pls_${s.id}_$idx" }) { _, m ->
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = cardBg,
@@ -381,7 +459,7 @@ fun CatalogPage(
                                 }
                             }
                         }
-                        items(state.playlists, key = { it.id }) { pl ->
+                        itemsIndexed(state.playlists, key = { idx, p -> "pl_${p.id}_$idx" }) { _, pl ->
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = cardBg,
@@ -390,15 +468,33 @@ fun CatalogPage(
                                     .clickable { vm.loadPlaylistSongs(pl.id, state.activePlaylistService) }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(16.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.LibraryMusic,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(12.dp))
                                     Text(
                                         text = pl.name,
                                         fontFamily = MusicPartyFonts.uiSansSemiBold,
                                         fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    Spacer(Modifier.width(8.dp))
                                     Text("查看", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
@@ -479,7 +575,7 @@ fun CatalogPage(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     if (state.downloadJobs.isNotEmpty()) {
-                        items(state.downloadJobs, key = { it.id }) { job ->
+                        itemsIndexed(state.downloadJobs, key = { idx, j -> "job_${j.id}_$idx" }) { _, job ->
                             Surface(shape = RoundedCornerShape(14.dp), color = cardBg, modifier = Modifier.fillMaxWidth()) {
                                 Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -492,7 +588,7 @@ fun CatalogPage(
                             }
                         }
                     }
-                    items(state.downloadedSongs, key = { it.id }) { dl ->
+                    itemsIndexed(state.downloadedSongs, key = { idx, d -> "dl_${d.id}_$idx" }) { _, dl ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = cardBg,
@@ -525,6 +621,7 @@ private fun CatalogSongCard(
     onOpenSong: () -> Unit,
     onOpenArtist: (() -> Unit)?,
     onOpenAlbum: (() -> Unit)?,
+    onDownload: (() -> Unit)? = null,
     onEnqueue: () -> Unit
 ) {
     Surface(
@@ -577,6 +674,11 @@ private fun CatalogSongCard(
                                 .then(if (onOpenAlbum != null) Modifier.clickable(onClick = onOpenAlbum) else Modifier)
                         )
                     }
+                }
+            }
+            if (onDownload != null) {
+                IconButton(onClick = onDownload, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Download, contentDescription = "存曲库", modifier = Modifier.size(18.dp))
                 }
             }
             IconButton(onClick = onEnqueue) {

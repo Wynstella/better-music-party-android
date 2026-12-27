@@ -49,7 +49,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -453,16 +455,95 @@ fun SettingsPage(
                     }
                 }
 
-                // 5: 报告与音乐画像
+                // 5: 报告与音乐画像（原生数据预览 + 网页端完整沉浸长报告）
                 5 -> {
                     item {
                         val cal = remember { Calendar.getInstance() }
                         val year = cal.get(Calendar.YEAR)
                         val month = "%04d-%02d".format(year, cal.get(Calendar.MONTH) + 1)
+                        var reportPeriod by remember { mutableStateOf("$year") }
+
+                        LaunchedEffect(reportPeriod) {
+                            vm.loadListeningReport(reportPeriod)
+                        }
+
                         SettingsCard(cardBg) {
-                            Text("听歌报告与音乐画像", fontFamily = MusicPartyFonts.uiSansBold, fontSize = 15.5.sp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("听歌数据概览", fontFamily = MusicPartyFonts.uiSansBold, fontSize = 15.5.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = reportPeriod == "$year",
+                                        onClick = { reportPeriod = "$year" },
+                                        label = { Text("年度", fontSize = 12.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = reportPeriod == month,
+                                        onClick = { reportPeriod = month },
+                                        label = { Text("本月", fontSize = 12.sp) }
+                                    )
+                                }
+                            }
+
+                            val rep = state.listeningReport
+                            if (state.isReportLoading && rep == null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                                }
+                            } else if (rep != null) {
+                                val hours = rep.seconds / 3600.0
+                                Text(
+                                    text = "累计同频聆听：${"%.1f".format(hours)} 小时",
+                                    fontFamily = MusicPartyFonts.displaySerifBold,
+                                    fontSize = 20.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (rep.artists.isNotEmpty()) {
+                                    Text(
+                                        text = "常听歌手：${rep.artists.take(3).joinToString(" · ") { it.name }}",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                                if (rep.orders.isNotEmpty()) {
+                                    Text(
+                                        text = "最常点播：${rep.orders.take(3).joinToString(" · ") { it.name }}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (rep.partners.isNotEmpty()) {
+                                    Text(
+                                        text = "默契听友：${rep.partners.take(3).joinToString(" · ") { it.name }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    "暂无该时段听歌统计，多听几首后即可生成。",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        val cal = remember { Calendar.getInstance() }
+                        val year = cal.get(Calendar.YEAR)
+                        val month = "%04d-%02d".format(year, cal.get(Calendar.MONTH) + 1)
+                        SettingsCard(cardBg) {
+                            Text("完整沉浸式网页报告与画像", fontFamily = MusicPartyFonts.uiSansBold, fontSize = 15.5.sp)
                             Text(
-                                "直接同步当前房间访客 Cookie，完整呈现服务端 Beta 3.0 沉浸式报告页。",
+                                "自动同步当前房间访客 Cookie，完整呈现服务端 Beta 3.0 动效报告页。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

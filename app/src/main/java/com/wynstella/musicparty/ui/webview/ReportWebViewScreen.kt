@@ -1,10 +1,11 @@
 package com.wynstella.musicparty.ui.webview
 
 import android.annotation.SuppressLint
-import android.webkit.WebView
 import android.net.http.SslError
 import android.webkit.SslErrorHandler
+import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -16,6 +17,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.wynstella.musicparty.core.network.MusicPartyApi
@@ -30,6 +35,16 @@ fun ReportWebViewScreen(
     onClose: () -> Unit
 ) {
     val fullUrl = MusicPartyApi.resolveRelativeUrl(baseUrl, path) ?: baseUrl
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    BackHandler(enabled = true) {
+        val wv = webViewRef
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
+        } else {
+            onClose()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         TopAppBar(
@@ -52,7 +67,13 @@ fun ReportWebViewScreen(
                         }
                     }
                     loadUrl(fullUrl)
+                    webViewRef = this
                 }
+            },
+            onRelease = { wv ->
+                wv.stopLoading()
+                wv.destroy()
+                if (webViewRef === wv) webViewRef = null
             }
         )
     }

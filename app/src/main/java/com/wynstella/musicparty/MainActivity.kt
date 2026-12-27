@@ -39,11 +39,13 @@ class MainActivity : ComponentActivity() {
                 accentHex = state.accentHex,
                 coverPalette = state.coverPalette
             ) {
+                val activeWebPath = state.activeWebViewPath
+                val activeBaseUrl = state.connectedBaseUrl
                 when {
-                    state.activeWebViewPath != null && state.connectedBaseUrl != null -> {
+                    activeWebPath != null && activeBaseUrl != null -> {
                         ReportWebViewScreen(
-                            baseUrl = state.connectedBaseUrl!!,
-                            path = state.activeWebViewPath!!,
+                            baseUrl = activeBaseUrl,
+                            path = activeWebPath,
                             title = state.activeWebViewTitle,
                             onClose = { vm.closeWebView() }
                         )

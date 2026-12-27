@@ -36,14 +36,25 @@ class MusicPartyApp : Application(), ImageLoaderFactory {
         private set
 
     private var connectivityManager: ConnectivityManager? = null
+    @Volatile private var activeNetworkHandle: Long? = null
+    @Volatile private var hadNetworkLost: Boolean = false
+
+    // 仅在真正发生断网恢复或切换物理网络（如 Wi-Fi <-> 5G）时触发重连；
+    // 绝不监听 onCapabilitiesChanged（部分机型每 10~15 秒会因信号强度波动触发，导致频繁重连卡顿）
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            hubClient.wakeAndResyncNow("network_available")
+            val handle = network.networkHandle
+            val prev = activeNetworkHandle
+            activeNetworkHandle = handle
+            if (hadNetworkLost || (prev != null && prev != handle)) {
+                hadNetworkLost = false
+                hubClient.wakeAndResyncNow("network_switch")
+            }
         }
 
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                hubClient.wakeAndResyncNow("network_caps")
+        override fun onLost(network: Network) {
+            if (activeNetworkHandle == network.networkHandle) {
+                hadNetworkLost = true
             }
         }
     }
@@ -66,6 +77,7 @@ class MusicPartyApp : Application(), ImageLoaderFactory {
         runCatching {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             connectivityManager = cm
+            activeNetworkHandle = cm.activeNetwork?.networkHandle
             val req = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build()
@@ -77,9 +89,9 @@ class MusicPartyApp : Application(), ImageLoaderFactory {
         val builder = OkHttpClient.Builder()
             .cookieJar(cookieJar)
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(35, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
-            .pingInterval(20, TimeUnit.SECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
         TlsHelper.applyIfEnabled(builder, trustSelfSigned)
         okHttpClient = builder.build()
