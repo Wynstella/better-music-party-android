@@ -957,12 +957,13 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun requestSongDownload(songId: String) {
+    fun requestSongDownload(songId: String, songName: String = "") {
         val roomApi = api ?: return
+        val label = songName.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { roomApi.requestDownload(listOf(songId)) }
                 .onSuccess {
-                    showToast("已提交服务器端下载任务")
+                    showToast("已提交服务器端下载任务$label")
                     loadDownloadsAndJobs()
                 }
                 .onFailure { showToast("下载请求失败（仅房主可用）") }
