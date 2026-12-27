@@ -23,7 +23,9 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.VerticalAlignTop
-import androidx.compose.material3.FilterChip
+import com.wynstella.musicparty.ui.components.EditorialPageHeader
+import com.wynstella.musicparty.ui.components.GlassPillTabs
+import com.wynstella.musicparty.ui.components.GlassRowSurface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,40 +65,17 @@ fun QueuePage(
             .padding(horizontal = 16.dp)
     ) {
         val totalQueueMin = (state.queue.sumOf { it.music.durationSeconds } / 60.0).toInt()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp, bottom = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom
-        ) {
-            Text(
-                text = "待播与历史",
-                fontFamily = MusicPartyFonts.displaySerifBold,
-                fontSize = 24.sp
-            )
-            if (state.queue.isNotEmpty() && totalQueueMin > 0) {
-                Text(
-                    text = "待播约 $totalQueueMin 分钟",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 3.dp)
-                )
-            }
-        }
+        EditorialPageHeader(
+            title = "待播与历史",
+            subtitle = if (state.queue.isNotEmpty() && totalQueueMin > 0) "待播约 $totalQueueMin 分钟" else null
+        )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = tab == 0,
-                onClick = { tab = 0 },
-                label = { Text("待播队列 (${state.queue.size})", fontFamily = MusicPartyFonts.uiSansSemiBold) }
-            )
-            FilterChip(
-                selected = tab == 1,
-                onClick = { tab = 1 },
-                label = { Text("播放历史 (${state.history.size})", fontFamily = MusicPartyFonts.uiSansSemiBold) }
-            )
-        }
+        GlassPillTabs(
+            tabs = listOf(0 to "待播队列 (${state.queue.size})", 1 to "播放历史 (${state.history.size})"),
+            selectedId = tab,
+            isDark = isDark,
+            onSelect = { tab = it }
+        )
 
         Spacer(Modifier.height(10.dp))
 
@@ -113,13 +92,10 @@ fun QueuePage(
                 ) {
                     itemsIndexed(state.queue, key = { idx, item -> item.actionId.ifBlank { "q_$idx" } }) { idx, item ->
                         val music = item.music
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = cardBg,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .animateItem()
-                                .clickable { vm.openSongDetail(music.id, music.name) }
+                        GlassRowSurface(
+                            isDark = isDark,
+                            modifier = Modifier.animateItem(),
+                            onClick = { vm.openSongDetail(music.id, music.name) }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -197,12 +173,9 @@ fun QueuePage(
                 ) {
                     itemsIndexed(state.history.reversed(), key = { idx, h -> "${h.playbackId}_$idx" }) { _, entry ->
                         val music = entry.music
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = cardBg,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { vm.openSongDetail(music.id, music.name) }
+                        GlassRowSurface(
+                            isDark = isDark,
+                            onClick = { vm.openSongDetail(music.id, music.name) }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

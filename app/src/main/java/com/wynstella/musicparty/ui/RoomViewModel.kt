@@ -51,6 +51,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -109,13 +111,25 @@ data class RoomUiState(
     val searchHasMore: Boolean = false,
     val isSearching: Boolean = false,
     val dailySongs: List<SearchSong> = emptyList(),
+    val isDailyLoading: Boolean = false,
+    val radarSongs: List<SearchSong> = emptyList(),
+    val isRadarLoading: Boolean = false,
     val dailyHistoryDates: List<String> = emptyList(),
     val selectedHistoryDate: String = "",
     val dailyHistorySongs: List<SearchSong> = emptyList(),
     val activePlaylistService: String = "NeteaseCloudMusic",
     val playlists: List<Playlist> = emptyList(),
+    val playlistPreviewCovers: Map<String, List<String>> = emptyMap(),
+    val playlistPreviewLoading: Set<String> = emptySet(),
     val selectedPlaylistId: String? = null,
-    val selectedPlaylistSongs: List<Music> = emptyList(),
+    val selectedPlaylistType: String? = null, // "daily" | "radar" | "custom"
+    val selectedPlaylistTitle: String = "",
+    val selectedPlaylistSubtitle: String = "",
+    val selectedPlaylistSongs: List<SearchSong> = emptyList(),
+    val isPlaylistLoading: Boolean = false,
+    val selectedPlaylistPage: Int = 1,
+    val selectedPlaylistHasMore: Boolean = false,
+    val isPlaylistLoadingMore: Boolean = false,
     val isUploadingLocalTrack: Boolean = false,
 
     // Artist / Album / Song Detail Stack
@@ -167,6 +181,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
     private var api: MusicPartyApi? = null
     private var qrPollJob: Job? = null
     private var reportListeningJob: Job? = null
+    private var coverPrefetchJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         RoomUiState(
@@ -307,6 +322,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnectRoom() {
         reportListeningJob?.cancel()
         qrPollJob?.cancel()
+        coverPrefetchJob?.cancel()
         hubClient.disconnect()
         playbackController.onPlaybackStopped()
         api = null
@@ -322,7 +338,32 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
                 history = emptyList(),
                 roomEvents = emptyList(),
                 onlineUsers = emptyList(),
-                detailStack = emptyList()
+                detailStack = emptyList(),
+                searchKeyword = "",
+                searchResults = emptyList(),
+                searchHasMore = false,
+                dailySongs = emptyList(),
+                isDailyLoading = false,
+                radarSongs = emptyList(),
+                isRadarLoading = false,
+                dailyHistoryDates = emptyList(),
+                selectedHistoryDate = "",
+                dailyHistorySongs = emptyList(),
+                playlists = emptyList(),
+                playlistPreviewCovers = emptyMap(),
+                playlistPreviewLoading = emptySet(),
+                selectedPlaylistId = null,
+                selectedPlaylistType = null,
+                selectedPlaylistTitle = "",
+                selectedPlaylistSubtitle = "",
+                selectedPlaylistSongs = emptyList(),
+                selectedPlaylistPage = 1,
+                selectedPlaylistHasMore = false,
+                isPlaylistLoading = false,
+                isPlaylistLoadingMore = false,
+                downloadedSongs = emptyList(),
+                downloadJobs = emptyList(),
+                listeningReport = null
             )
         }
     }
@@ -840,12 +881,89 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadDailyRecommendations() {
+    private fun extractDistinctCovers(urls: List<String?>): List<String> =
+        urls.mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }.distinct().take(4)
+
+    fun playlistCoverKey(type: String, id: String, apiName: String = _uiState.value.activePlaylistService): String =
+        when (type) {
+            "daily" -> "daily"
+            "radar" -> "radar"
+            else -> "custom:$apiName:$id"
+        }
+
+    fun loadDailyRecommendations(silent: Boolean = false) {
         val roomApi = api ?: return
+        val key = "daily"
+        _uiState.update {
+            it.copy(
+                isDailyLoading = true,
+                playlistPreviewLoading = it.playlistPreviewLoading + key,
+                isPlaylistLoading = if (it.selectedPlaylistType == "daily") true else it.isPlaylistLoading
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { roomApi.getNeteaseDaily() }
-                .onSuccess { resp -> _uiState.update { it.copy(dailySongs = resp.songs) } }
-                .onFailure { showToast("获取日推需先扫码登录网易云") }
+                .onSuccess { resp ->
+                    val covers = extractDistinctCovers(resp.songs.map { it.coverUrl })
+                    _uiState.update { st ->
+                        st.copy(
+                            dailySongs = resp.songs,
+                            isDailyLoading = false,
+                            playlistPreviewCovers = st.playlistPreviewCovers + (key to covers),
+                            playlistPreviewLoading = st.playlistPreviewLoading - key,
+                            selectedPlaylistSongs = if (st.selectedPlaylistType == "daily") resp.songs else st.selectedPlaylistSongs,
+                            isPlaylistLoading = if (st.selectedPlaylistType == "daily") false else st.isPlaylistLoading
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { st ->
+                        st.copy(
+                            isDailyLoading = false,
+                            playlistPreviewLoading = st.playlistPreviewLoading - key,
+                            isPlaylistLoading = if (st.selectedPlaylistType == "daily") false else st.isPlaylistLoading
+                        )
+                    }
+                    if (!silent) showToast("获取今日日推需先扫码登录网易云")
+                }
+        }
+    }
+
+    fun loadPrivateRadar(silent: Boolean = false) {
+        val roomApi = api ?: return
+        val key = "radar"
+        _uiState.update {
+            it.copy(
+                isRadarLoading = true,
+                playlistPreviewLoading = it.playlistPreviewLoading + key,
+                isPlaylistLoading = if (it.selectedPlaylistType == "radar") true else it.isPlaylistLoading
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.getNeteasePrivateRadar() }
+                .onSuccess { resp ->
+                    val covers = extractDistinctCovers(resp.songs.map { it.coverUrl })
+                    _uiState.update { st ->
+                        st.copy(
+                            radarSongs = resp.songs,
+                            isRadarLoading = false,
+                            playlistPreviewCovers = st.playlistPreviewCovers + (key to covers),
+                            playlistPreviewLoading = st.playlistPreviewLoading - key,
+                            selectedPlaylistSongs = if (st.selectedPlaylistType == "radar") resp.songs else st.selectedPlaylistSongs,
+                            isPlaylistLoading = if (st.selectedPlaylistType == "radar") false else st.isPlaylistLoading
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { st ->
+                        st.copy(
+                            isRadarLoading = false,
+                            playlistPreviewLoading = st.playlistPreviewLoading - key,
+                            isPlaylistLoading = if (st.selectedPlaylistType == "radar") false else st.isPlaylistLoading
+                        )
+                    }
+                    if (!silent) showToast("获取私人雷达需先扫码登录网易云")
+                }
         }
     }
 
@@ -872,23 +990,176 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadMyPlaylists(apiName: String = _uiState.value.activePlaylistService) {
+    fun loadMyPlaylists(apiName: String = _uiState.value.activePlaylistService, forceRefreshPreviews: Boolean = false) {
         val roomApi = api ?: return
-        _uiState.update { it.copy(activePlaylistService = apiName, selectedPlaylistId = null, selectedPlaylistSongs = emptyList()) }
+        _uiState.update {
+            it.copy(
+                activePlaylistService = apiName,
+                selectedPlaylistId = null,
+                selectedPlaylistType = null,
+                selectedPlaylistTitle = "",
+                selectedPlaylistSubtitle = "",
+                selectedPlaylistSongs = emptyList(),
+                selectedPlaylistHasMore = false
+            )
+        }
+        if (apiName == "NeteaseCloudMusic") {
+            if (forceRefreshPreviews || _uiState.value.dailySongs.isEmpty()) {
+                loadDailyRecommendations(silent = true)
+            }
+            if (forceRefreshPreviews || _uiState.value.radarSongs.isEmpty()) {
+                loadPrivateRadar(silent = true)
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { roomApi.getMyPlaylists(apiName) }
-                .onSuccess { list -> _uiState.update { it.copy(playlists = list) } }
-                .onFailure { showToast("读取 $apiName 歌单需先绑定对应账号") }
+                .onSuccess { list ->
+                    _uiState.update { it.copy(playlists = list) }
+                    prefetchCustomPlaylistCovers(apiName, list, forceRefreshPreviews)
+                }
+                .onFailure {
+                    if (apiName != "NeteaseCloudMusic") {
+                        showToast("读取 $apiName 歌单需先绑定对应账号")
+                    }
+                }
         }
     }
 
-    fun loadPlaylistSongs(playlistId: String, apiName: String = _uiState.value.activePlaylistService) {
+    private fun prefetchCustomPlaylistCovers(apiName: String, list: List<Playlist>, force: Boolean) {
         val roomApi = api ?: return
-        _uiState.update { it.copy(selectedPlaylistId = playlistId) }
+        coverPrefetchJob?.cancel()
+        val targets = list
+            .filterNot { it.name.replace("\\s".toRegex(), "").contains("私人雷达") }
+            .take(24)
+        val semaphore = Semaphore(3)
+        coverPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            for (pl in targets) {
+                val key = playlistCoverKey("custom", pl.id, apiName)
+                if (!force && _uiState.value.playlistPreviewCovers.containsKey(key)) continue
+                launch {
+                    semaphore.withPermit {
+                        _uiState.update { it.copy(playlistPreviewLoading = it.playlistPreviewLoading + key) }
+                        runCatching { roomApi.getPlaylistMusics(apiName, pl.id, 1) }
+                            .onSuccess { songs ->
+                                val covers = extractDistinctCovers(songs.map { it.coverUrl })
+                                _uiState.update { st ->
+                                    st.copy(
+                                        playlistPreviewCovers = st.playlistPreviewCovers + (key to covers),
+                                        playlistPreviewLoading = st.playlistPreviewLoading - key
+                                    )
+                                }
+                            }
+                            .onFailure {
+                                _uiState.update { st ->
+                                    st.copy(playlistPreviewLoading = st.playlistPreviewLoading - key)
+                                }
+                            }
+                    }
+                }
+            }
+        }
+    }
+
+    fun openDailyPlaylist() {
+        val cached = _uiState.value.dailySongs
+        _uiState.update {
+            it.copy(
+                selectedPlaylistId = "daily",
+                selectedPlaylistType = "daily",
+                selectedPlaylistTitle = "今日日推",
+                selectedPlaylistSubtitle = "每日更新",
+                selectedPlaylistSongs = cached,
+                selectedPlaylistHasMore = false,
+                isPlaylistLoading = cached.isEmpty()
+            )
+        }
+        if (cached.isEmpty()) loadDailyRecommendations(silent = false)
+        if (_uiState.value.dailyHistoryDates.isEmpty()) loadDailyHistoryDates()
+    }
+
+    fun openPrivateRadarPlaylist() {
+        val cached = _uiState.value.radarSongs
+        _uiState.update {
+            it.copy(
+                selectedPlaylistId = "radar",
+                selectedPlaylistType = "radar",
+                selectedPlaylistTitle = "私人雷达",
+                selectedPlaylistSubtitle = "根据你的听歌偏好",
+                selectedPlaylistSongs = cached,
+                selectedPlaylistHasMore = false,
+                isPlaylistLoading = cached.isEmpty()
+            )
+        }
+        if (cached.isEmpty()) loadPrivateRadar(silent = false)
+    }
+
+    fun openCustomPlaylist(playlist: Playlist, apiName: String = _uiState.value.activePlaylistService) {
+        val roomApi = api ?: return
+        val subtitle = if (apiName == "NeteaseCloudMusic") "我的网易云歌单" else "${apiName}歌单"
+        val key = playlistCoverKey("custom", playlist.id, apiName)
+        _uiState.update {
+            it.copy(
+                selectedPlaylistId = playlist.id,
+                selectedPlaylistType = "custom",
+                selectedPlaylistTitle = playlist.name,
+                selectedPlaylistSubtitle = subtitle,
+                selectedPlaylistSongs = emptyList(),
+                selectedPlaylistPage = 1,
+                selectedPlaylistHasMore = false,
+                isPlaylistLoading = true
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { roomApi.getPlaylistMusics(apiName, playlistId, 1) }
-                .onSuccess { songs -> _uiState.update { it.copy(selectedPlaylistSongs = songs) } }
-                .onFailure { showToast("读取歌单曲目失败") }
+            runCatching { roomApi.getPlaylistMusics(apiName, playlist.id, 1) }
+                .onSuccess { songs ->
+                    val converted = songs.map { it.toSearchSong() }
+                    val covers = extractDistinctCovers(songs.map { it.coverUrl })
+                    _uiState.update { st ->
+                        if (st.selectedPlaylistId != playlist.id) st
+                        else st.copy(
+                            selectedPlaylistSongs = converted,
+                            selectedPlaylistPage = 2,
+                            selectedPlaylistHasMore = songs.size >= 10,
+                            isPlaylistLoading = false,
+                            playlistPreviewCovers = if (covers.isNotEmpty()) st.playlistPreviewCovers + (key to covers) else st.playlistPreviewCovers
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { st ->
+                        if (st.selectedPlaylistId != playlist.id) st else st.copy(isPlaylistLoading = false)
+                    }
+                    showToast("读取歌单曲目失败")
+                }
+        }
+    }
+
+    fun loadMorePlaylistSongs() {
+        val st = _uiState.value
+        if (st.selectedPlaylistType != "custom" || !st.selectedPlaylistHasMore || st.isPlaylistLoadingMore) return
+        val playlistId = st.selectedPlaylistId ?: return
+        val apiName = st.activePlaylistService
+        val page = st.selectedPlaylistPage
+        val roomApi = api ?: return
+        _uiState.update { it.copy(isPlaylistLoadingMore = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { roomApi.getPlaylistMusics(apiName, playlistId, page) }
+                .onSuccess { more ->
+                    val converted = more.map { it.toSearchSong() }
+                    _uiState.update { cur ->
+                        if (cur.selectedPlaylistId != playlistId) cur
+                        else cur.copy(
+                            selectedPlaylistSongs = (cur.selectedPlaylistSongs + converted).distinctBy { it.id },
+                            selectedPlaylistPage = page + 1,
+                            selectedPlaylistHasMore = more.size >= 10,
+                            isPlaylistLoadingMore = false
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isPlaylistLoadingMore = false) }
+                    showToast("加载更多歌曲失败")
+                }
         }
     }
 
@@ -1005,6 +1276,9 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess {
                     showToast("已绑定 $apiName 账号")
                     loadMusicServicesAndBindInfo()
+                    if (_uiState.value.activePlaylistService == apiName) {
+                        loadMyPlaylists(apiName, forceRefreshPreviews = true)
+                    }
                 }
                 .onFailure { showToast("绑定失败") }
         }
@@ -1068,6 +1342,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
                         refreshNeteaseStatus()
                         loadMusicServicesAndBindInfo()
                         loadAutoPlay()
+                        loadMyPlaylists("NeteaseCloudMusic", forceRefreshPreviews = true)
                         showToast("网易云登录成功")
                         return@launch
                     }
@@ -1148,7 +1423,19 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearSelectedPlaylist() {
-        _uiState.update { it.copy(selectedPlaylistId = null, selectedPlaylistSongs = emptyList()) }
+        _uiState.update {
+            it.copy(
+                selectedPlaylistId = null,
+                selectedPlaylistType = null,
+                selectedPlaylistTitle = "",
+                selectedPlaylistSubtitle = "",
+                selectedPlaylistSongs = emptyList(),
+                selectedPlaylistPage = 1,
+                selectedPlaylistHasMore = false,
+                isPlaylistLoading = false,
+                isPlaylistLoadingMore = false
+            )
+        }
     }
 
     fun markChatRead() {

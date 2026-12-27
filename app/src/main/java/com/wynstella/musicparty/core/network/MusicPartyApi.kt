@@ -17,6 +17,7 @@ import com.wynstella.musicparty.core.model.Music
 import com.wynstella.musicparty.core.model.NeteaseVisitorStatus
 import com.wynstella.musicparty.core.model.PlayableResponse
 import com.wynstella.musicparty.core.model.Playlist
+import com.wynstella.musicparty.core.model.PrivateRadarRecommendations
 import com.wynstella.musicparty.core.model.QrPollResponse
 import com.wynstella.musicparty.core.model.QrStartResponse
 import com.wynstella.musicparty.core.model.SearchResponse
@@ -94,6 +95,9 @@ interface MusicPartyApi {
 
     @GET("api/NeteaseCloudMusic/daily")
     suspend fun getNeteaseDaily(): DailyRecommendations
+
+    @GET("api/NeteaseCloudMusic/radar")
+    suspend fun getNeteasePrivateRadar(): PrivateRadarRecommendations
 
     @GET("api/NeteaseCloudMusic/daily/history")
     suspend fun getDailyHistoryDates(): List<String>

@@ -6,17 +6,17 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -78,7 +77,7 @@ import kotlin.math.sin
 /**
  * 60/120fps 帧级插值播放时钟：
  * 锚定 PlaybackController 的 positionSec，并在播放中按 VSync 帧间隔线性推进，
- * 让逐字歌词扫光与上浮动画彻底告别阶梯跳变，丝滑贴合屏幕高刷。
+ * 让逐字歌词扫光与上浮动画丝滑贴合屏幕高刷。
  */
 @Composable
 fun rememberInterpolatedPositionSec(
@@ -106,11 +105,11 @@ fun rememberInterpolatedPositionSec(
 }
 
 /**
- * 全屏双语 + 逐字流体扫光歌词舞台：
- * - 上下边缘柔和渐隐遮罩（对齐网页端 monet-lyrics）
- * - 当前行弹簧放大居中；支持手势自由浏览（手动滚动后暂停自动跟随 4 秒，并提供一键回中按钮）
- * - 底部内置快捷歌词控制胶囊（原 / 译 / 音 / 偏移 -0.5s / +0.5s），无需跳出到设置页
- * - 房主点按任意一行可直达跳转
+ * 全屏沉浸式双语 + 逐字流体扫光歌词舞台：
+ * - 纯净无遮挡视野（歌词开关与偏移统一归位至设置页）
+ * - 严格区分“用户手指拖拽”与“程序自动滚动”（collectIsDraggedAsState），彻底修复歌词不自动跟随的问题
+ * - 按屏幕真实视口高度动态居中（-viewportHeight / 3），高分屏与小屏均稳定处于黄金视觉区
+ * - 仅在用户主动拖拽浏览时暂停自动跟随 4 秒，并轻柔浮现“回到当前”胶囊
  */
 @Composable
 fun FullscreenKaraokeLyrics(
@@ -121,7 +120,6 @@ fun FullscreenKaraokeLyrics(
     canSeek: Boolean,
     onSeekTo: (Double) -> Unit,
     onTapExit: () -> Unit,
-    onUpdatePrefs: ((DisplayPrefs) -> DisplayPrefs) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (lyrics.isEmpty()) {
@@ -138,8 +136,8 @@ fun FullscreenKaraokeLyrics(
             Text(
                 "暂无歌词（轻点返回封面）",
                 fontFamily = MusicPartyFonts.uiSansSemiBold,
-                fontSize = 17.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                fontSize = 16.sp,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.62f)
             )
         }
         return
@@ -147,28 +145,30 @@ fun FullscreenKaraokeLyrics(
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    var userScrollingHold by remember { mutableStateOf(false) }
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+    var userDraggingHold by remember { mutableStateOf(false) }
 
-    // 手动滑动歌词时暂停自动居中 4 秒，防止跟用户抢滚动
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
-            userScrollingHold = true
-        } else if (userScrollingHold) {
+    // 关键修复：仅响应真实手指拖拽，彻底避免 animateScrollToItem() 误触发暂停锁定
+    LaunchedEffect(isDragged) {
+        if (isDragged) {
+            userDraggingHold = true
+        } else if (userDraggingHold) {
             delay(4000L)
-            userScrollingHold = false
+            userDraggingHold = false
         }
     }
 
-    LaunchedEffect(activeIndex, userScrollingHold) {
-        if (activeIndex >= 0 && !userScrollingHold) {
-            listState.animateScrollToItem(index = max(0, activeIndex), scrollOffset = -210)
+    LaunchedEffect(activeIndex, userDraggingHold, lyrics.size) {
+        if (activeIndex >= 0 && !userDraggingHold) {
+            val viewportH = listState.layoutInfo.viewportSize.height
+            val centerOffset = if (viewportH > 0) -(viewportH / 3) else -280
+            listState.animateScrollToItem(index = max(0, activeIndex), scrollOffset = centerOffset)
         }
     }
 
     val palette = LocalCoverPalette.current
     val baseInk = MaterialTheme.colorScheme.onBackground
 
-    // 判断是否处于前奏或长间奏空白段（距离下一句 > 4.5s）
     val isInterlude = remember(lyrics, activeIndex, smoothPositionSec) {
         when {
             lyrics.isEmpty() -> false
@@ -185,8 +185,8 @@ fun FullscreenKaraokeLyrics(
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(top = 82.dp, bottom = 156.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+            contentPadding = PaddingValues(top = 120.dp, bottom = 180.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
@@ -195,8 +195,8 @@ fun FullscreenKaraokeLyrics(
                     drawRect(
                         brush = Brush.verticalGradient(
                             0.00f to Color.Transparent,
-                            0.11f to Color.Black,
-                            0.84f to Color.Black,
+                            0.10f to Color.Black,
+                            0.88f to Color.Black,
                             1.00f to Color.Transparent
                         ),
                         blendMode = BlendMode.DstIn
@@ -215,9 +215,9 @@ fun FullscreenKaraokeLyrics(
                 val lineAlpha by animateFloatAsState(
                     targetValue = when {
                         isActive -> 1.0f
-                        userScrollingHold -> 0.72f
-                        isPast -> 0.44f
-                        else -> 0.50f
+                        userDraggingHold -> 0.76f
+                        isPast -> 0.42f
+                        else -> 0.48f
                     },
                     animationSpec = spring(stiffness = Spring.StiffnessLow),
                     label = "lyricAlpha"
@@ -236,7 +236,7 @@ fun FullscreenKaraokeLyrics(
                             indication = null
                         ) {
                             if (canSeek) {
-                                userScrollingHold = false
+                                userDraggingHold = false
                                 onSeekTo(line.timeSec)
                             } else {
                                 onTapExit()
@@ -251,8 +251,8 @@ fun FullscreenKaraokeLyrics(
                             KaraokeWordFlow(
                                 words = line.words,
                                 nowSec = smoothPositionSec,
-                                fontSize = (26f * scale).sp,
-                                lineHeight = (36f * scale).sp,
+                                fontSize = (25f * scale).sp,
+                                lineHeight = (34f * scale).sp,
                                 activeColor = baseInk,
                                 glowTint = palette.glow,
                                 inactiveColor = baseInk.copy(alpha = 0.34f)
@@ -262,8 +262,8 @@ fun FullscreenKaraokeLyrics(
                                 text = line.text,
                                 fontFamily = if (isActive) MusicPartyFonts.uiSansBold else MusicPartyFonts.uiSansSemiBold,
                                 fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
-                                fontSize = (if (isActive) 26f else 19f).times(scale).sp,
-                                lineHeight = (if (isActive) 36f else 27f).times(scale).sp,
+                                fontSize = (if (isActive) 25f else 18.5f).times(scale).sp,
+                                lineHeight = (if (isActive) 34f else 26f).times(scale).sp,
                                 textAlign = TextAlign.Center,
                                 color = baseInk
                             )
@@ -276,10 +276,10 @@ fun FullscreenKaraokeLyrics(
                             text = line.translation,
                             fontFamily = MusicPartyFonts.uiSansSemiBold,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = (if (isActive) 15.5f else 13.5f).times(scale).sp,
-                            lineHeight = (if (isActive) 22f else 19f).times(scale).sp,
+                            fontSize = (if (isActive) 15f else 13f).times(scale).sp,
+                            lineHeight = (if (isActive) 21f else 18.5f).times(scale).sp,
                             textAlign = TextAlign.Center,
-                            color = baseInk.copy(alpha = if (isActive) 0.84f else 0.72f)
+                            color = baseInk.copy(alpha = if (isActive) 0.84f else 0.68f)
                         )
                     }
 
@@ -297,37 +297,6 @@ fun FullscreenKaraokeLyrics(
             }
         }
 
-        // 手动浏览歌词时浮现“回到当前”快捷按钮
-        AnimatedVisibility(
-            visible = userScrollingHold && activeIndex >= 0,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 6.dp, bottom = 52.dp)
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = palette.glow.copy(alpha = 0.90f),
-                contentColor = palette.ink,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable {
-                        userScrollingHold = false
-                        scope.launch {
-                            listState.animateScrollToItem(index = max(0, activeIndex), scrollOffset = -210)
-                        }
-                    }
-            ) {
-                Text(
-                    text = "回到当前",
-                    fontFamily = MusicPartyFonts.uiSansSemiBold,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-        }
-
         // 前奏 / 间奏三点呼吸律动指示器
         AnimatedVisibility(
             visible = isInterlude,
@@ -340,72 +309,43 @@ fun FullscreenKaraokeLyrics(
             InterludeBeatDots(tint = palette.glow)
         }
 
-        // 底部歌词快捷工具胶囊（原 / 译 / 音 / 时间轴偏移微调）
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.56f),
-            border = BorderStroke(0.7.dp, baseInk.copy(alpha = 0.12f)),
+        // 仅在用户手指主动拖拽后出现“回到当前”
+        AnimatedVisibility(
+            visible = userDraggingHold && activeIndex >= 0,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(200)),
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 6.dp)
+                .align(Alignment.BottomEnd)
+                .padding(end = 6.dp, bottom = 12.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LyricPillChip("原", prefs.showOriginal, palette.glow, palette.ink) {
-                    onUpdatePrefs { it.copy(showOriginal = !it.showOriginal) }
-                }
-                LyricPillChip("译", prefs.showTranslation, palette.glow, palette.ink) {
-                    onUpdatePrefs { it.copy(showTranslation = !it.showTranslation) }
-                }
-                LyricPillChip("音", prefs.showRoman, palette.glow, palette.ink) {
-                    onUpdatePrefs { it.copy(showRoman = !it.showRoman) }
-                }
-                LyricPillChip("-0.5s", false, palette.glow, palette.ink) {
-                    onUpdatePrefs { it.copy(lyricOffsetSec = (it.lyricOffsetSec - 0.5f).coerceIn(-5f, 5f)) }
-                }
-                if (prefs.lyricOffsetSec != 0f) {
-                    LyricPillChip("%+.1fs".format(prefs.lyricOffsetSec), true, palette.glow, palette.ink) {
-                        onUpdatePrefs { it.copy(lyricOffsetSec = 0f) }
+            Surface(
+                shape = CircleShape,
+                color = palette.glow.copy(alpha = 0.90f),
+                contentColor = palette.ink,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable {
+                        userDraggingHold = false
+                        scope.launch {
+                            val viewportH = listState.layoutInfo.viewportSize.height
+                            val centerOffset = if (viewportH > 0) -(viewportH / 3) else -280
+                            listState.animateScrollToItem(index = max(0, activeIndex), scrollOffset = centerOffset)
+                        }
                     }
-                }
-                LyricPillChip("+0.5s", false, palette.glow, palette.ink) {
-                    onUpdatePrefs { it.copy(lyricOffsetSec = (it.lyricOffsetSec + 0.5f).coerceIn(-5f, 5f)) }
-                }
+            ) {
+                Text(
+                    text = "回到当前",
+                    fontFamily = MusicPartyFonts.uiSansSemiBold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
             }
         }
     }
 }
 
-@Composable
-private fun LyricPillChip(
-    label: String,
-    active: Boolean,
-    accent: Color,
-    ink: Color,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (active) accent.copy(alpha = 0.88f) else Color.Transparent,
-        contentColor = if (active) ink else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Text(
-            text = label,
-            fontFamily = MusicPartyFonts.uiSansSemiBold,
-            fontSize = 11.5.sp,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-        )
-    }
-}
-
 /**
- * 封面舞台底部的迷你逐字扫光歌词
+ * 封面舞台底部的迷你逐字扫光歌词（紧凑不裁切，轻点进入全屏歌词）
  */
 @Composable
 fun MiniKaraokeLyric(
@@ -427,7 +367,7 @@ fun MiniKaraokeLyric(
                 indication = null,
                 onClick = onClick
             )
-            .padding(vertical = 4.dp)
+            .padding(vertical = 2.dp)
     ) {
         if (line != null) {
             if (prefs.showOriginal) {
@@ -435,12 +375,12 @@ fun MiniKaraokeLyric(
                     KaraokeWordFlow(
                         words = line.words,
                         nowSec = smoothPositionSec,
-                        fontSize = 17.sp,
-                        lineHeight = 23.sp,
+                        fontSize = 15.5.sp,
+                        lineHeight = 21.sp,
                         activeColor = baseInk,
                         glowTint = palette.glow,
                         inactiveColor = baseInk.copy(alpha = 0.36f),
-                        maxLiftDp = 1.6f,
+                        maxLiftDp = 1.4f,
                         maxLines = 2
                     )
                 } else {
@@ -448,21 +388,23 @@ fun MiniKaraokeLyric(
                         text = line.text,
                         fontFamily = MusicPartyFonts.uiSansBold,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
+                        fontSize = 15.5.sp,
+                        lineHeight = 21.sp,
                         textAlign = TextAlign.Center,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         color = baseInk.copy(alpha = 0.96f)
                     )
                 }
             }
             if (prefs.showTranslation && !line.translation.isNullOrBlank()) {
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = line.translation,
                     fontFamily = MusicPartyFonts.uiSansSemiBold,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.5.sp,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -551,9 +493,8 @@ private fun KaraokeWordFlow(
     }
 }
 
-
 /**
- * Apple Music 风格前奏 / 间奏三点呼吸律动指示器
+ * Apple Music 风格前奏 / 间奏三点相位呼吸律动指示器
  */
 @Composable
 private fun InterludeBeatDots(tint: Color) {

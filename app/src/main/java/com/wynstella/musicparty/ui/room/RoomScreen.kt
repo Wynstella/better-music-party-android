@@ -44,7 +44,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -76,8 +79,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -99,6 +100,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -212,7 +214,7 @@ fun RoomScreen(
                     Spacer(Modifier.width(7.dp))
                     MiniEqualizerBars(
                         active = state.isPlaying && !state.roomPaused && !state.isLocalPaused,
-                        color = palette.glow
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f)
                     )
                     Spacer(Modifier.width(7.dp))
                     Text(
@@ -306,7 +308,7 @@ fun RoomScreen(
                                 onToggleLyrics = { showLyricsOnPlayer = !showLyricsOnPlayer },
                                 vm = vm
                             )
-                            1 -> CatalogPage(state = state, isDark = isDark, vm = vm)
+                            1 -> CatalogPage(state = state, isDark = isDark, vm = vm, isPageActive = rootPagerState.currentPage == 1)
                             2 -> QueuePage(state = state, isDark = isDark, vm = vm)
                             3 -> ChatPage(state = state, isDark = isDark, vm = vm)
                             4 -> SettingsPage(
@@ -319,18 +321,17 @@ fun RoomScreen(
                     }
                 }
 
-                // 3. 底部五键悬浮玻璃胶囊导航栏（跟手流体滑行指示胶囊 + 弹性拉伸形变）
+                // 3. 底部五键悬浮通透玻璃胶囊导航栏（自然融入封面流体光晕）
                 Surface(
-                    shape = RoundedCornerShape(30.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.54f else 0.82f),
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.36f else 0.48f),
                     border = BorderStroke(
                         width = 0.8.dp,
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isDark) 0.12f else 0.08f)
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isDark) 0.14f else 0.10f)
                     ),
-                    tonalElevation = 4.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = 18.dp, vertical = 8.dp)
                 ) {
                     BoxWithConstraints(
                         modifier = Modifier
@@ -530,8 +531,7 @@ private fun PlayerPage(
                         prefs = state.displayPrefs,
                         canSeek = state.isRoomOwner,
                         onSeekTo = { vm.seekRoomTo(it) },
-                        onTapExit = onToggleLyrics,
-                        onUpdatePrefs = { vm.updateDisplayPrefs(it) }
+                        onTapExit = onToggleLyrics
                     )
                 }
             }
@@ -594,7 +594,7 @@ private fun PlayerPage(
                     if (state.isRoomOwner) vm.toggleRoomPlayback() else vm.toggleLocalPause()
                 },
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(58.dp)
                     .graphicsLayer {
                         scaleX = playBtnScale
                         scaleY = playBtnScale
@@ -615,7 +615,7 @@ private fun PlayerPage(
                     Icon(
                         imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                         contentDescription = "播放/暂停",
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(29.dp)
                     )
                 }
             }
@@ -686,13 +686,14 @@ private fun CoverStage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(vertical = 4.dp),
+            .padding(top = 2.dp, bottom = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        verticalArrangement = Arrangement.SpaceEvenly
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.76f)
+                .fillMaxWidth(0.68f)
+                .widthIn(max = 268.dp)
                 .aspectRatio(1f)
                 .graphicsLayer {
                     scaleX = coverScale
@@ -700,11 +701,11 @@ private fun CoverStage(
                 }
                 .shadow(
                     elevation = coverShadow,
-                    shape = RoundedCornerShape(26.dp),
-                    ambientColor = palette.glow.copy(alpha = 0.55f),
-                    spotColor = palette.glow.copy(alpha = 0.55f)
+                    shape = RoundedCornerShape(24.dp),
+                    ambientColor = palette.glow.copy(alpha = 0.52f),
+                    spotColor = palette.glow.copy(alpha = 0.52f)
                 )
-                .clip(RoundedCornerShape(26.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .springBounceClick(onClick = onToggleLyrics),
             contentAlignment = Alignment.Center
@@ -737,36 +738,37 @@ private fun CoverStage(
             }
         }
 
-        Spacer(Modifier.height(22.dp))
-
-        // 更大、真正加粗的衬线主标题（切歌时轻盈上浮显现，点击打开歌曲详情）
-        AnimatedContent(
-            targetState = music?.name ?: "等待点歌…",
-            transitionSpec = {
-                (fadeIn(tween(300)) + slideInVertically(initialOffsetY = { 22 })) togetherWith
-                    (fadeOut(tween(180)) + slideOutVertically(targetOffsetY = { -18 }))
-            },
-            label = "trackTitleMotion"
-        ) { titleText ->
-            Text(
-                text = titleText,
-                fontFamily = MusicPartyFonts.displaySerifBold,
-                fontWeight = FontWeight.Bold,
-                fontSize = 31.sp,
-                lineHeight = 38.sp,
-                letterSpacing = (-0.4).sp,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = music != null && music.id.isNotBlank()) {
-                        music?.let { vm.openSongDetail(it.id, it.name) }
-                    }
-            )
-        }
-
-        Spacer(Modifier.height(8.dp))
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            // 精致加粗衬线主标题（切歌时轻盈上浮显现，点击打开歌曲详情）
+            AnimatedContent(
+                targetState = music?.name ?: "等待点歌…",
+                transitionSpec = {
+                    (fadeIn(tween(300)) + slideInVertically(initialOffsetY = { 18 })) togetherWith
+                        (fadeOut(tween(180)) + slideOutVertically(targetOffsetY = { -14 }))
+                },
+                label = "trackTitleMotion"
+            ) { titleText ->
+                Text(
+                    text = titleText,
+                    fontFamily = MusicPartyFonts.displaySerifBold,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 27.sp,
+                    lineHeight = 33.sp,
+                    letterSpacing = (-0.35).sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = music != null && music.id.isNotBlank()) {
+                            music?.let { vm.openSongDetail(it.id, it.name) }
+                        }
+                )
+            }
 
         // 可点击的作者 + 专辑链接行
         if (music != null) {
@@ -830,56 +832,46 @@ private fun CoverStage(
             }
 
             if (state.enqueuerName.isNotBlank() || state.isRoomOwner) {
-                Spacer(Modifier.height(6.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (state.enqueuerName.isNotBlank()) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.34f)
-                        ) {
-                            Text(
-                                text = "由 ${state.enqueuerName} 点播",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                            )
-                        }
+                        Text(
+                            text = "由 ${state.enqueuerName} 点播",
+                            fontFamily = MusicPartyFonts.uiSans,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.56f)
+                        )
                     }
                     if (state.isRoomOwner && music.id.isNotBlank()) {
-                        Surface(
-                            shape = CircleShape,
-                            color = palette.glow.copy(alpha = 0.22f),
+                        Row(
                             modifier = Modifier
                                 .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.08f))
                                 .clickable { vm.requestSongDownload(music.id, music.name) }
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Download,
-                                    contentDescription = "下载到曲库",
-                                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.86f),
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(Modifier.width(3.dp))
-                                Text(
-                                    text = "存曲库",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.86f)
-                                )
-                            }
+                            Icon(
+                                Icons.Rounded.Download,
+                                contentDescription = "存曲库",
+                                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = "存曲库",
+                                fontFamily = MusicPartyFonts.uiSansSemiBold,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f)
+                            )
                         }
                     }
                 }
             }
         }
-
-        Spacer(Modifier.height(14.dp))
+        }
 
         // 60/120fps 逐字扫光迷你歌词（轻点进入全屏逐字歌词）
         AnimatedContent(
@@ -911,37 +903,82 @@ private fun ProgressSection(
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     val displayFraction = if (dragging) dragFraction else (positionSec / safeDuration).toFloat().coerceIn(0f, 1f)
-    val palette = LocalCoverPalette.current
+    val ink = MaterialTheme.colorScheme.onBackground
+
+    val trackHeight by animateDpAsState(
+        targetValue = if (dragging) 7.dp else 4.5.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "progressHeight"
+    )
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        Slider(
-            value = displayFraction,
-            onValueChange = {
-                if (isOwner) {
-                    dragging = true
-                    dragFraction = it
+        Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp)
+                .pointerInput(isOwner, safeDuration) {
+                    if (!isOwner || durationSec <= 0.0) return@pointerInput
+                    detectTapGestures { offset ->
+                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onSeek(frac * safeDuration)
+                    }
                 }
-            },
-            onValueChangeFinished = {
-                if (isOwner && dragging) {
-                    dragging = false
-                    onSeek(dragFraction * safeDuration)
+                .pointerInput(isOwner, safeDuration) {
+                    if (!isOwner || durationSec <= 0.0) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            dragging = true
+                            dragFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            dragFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        },
+                        onDragEnd = {
+                            dragging = false
+                            onSeek(dragFraction * safeDuration)
+                        },
+                        onDragCancel = {
+                            dragging = false
+                        }
+                    )
                 }
-            },
-            enabled = isOwner && durationSec > 0,
-            colors = SliderDefaults.colors(
-                thumbColor = palette.glow,
-                activeTrackColor = palette.glow
-            )
-        )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(trackHeight)
+                    .clip(CircleShape)
+                    .background(ink.copy(alpha = 0.16f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(displayFraction.coerceIn(0f, 1f))
+                        .height(trackHeight)
+                        .clip(CircleShape)
+                        .background(ink.copy(alpha = if (dragging) 0.92f else 0.76f))
+                )
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(formatTime(if (dragging) dragFraction * safeDuration else positionSec), style = MaterialTheme.typography.labelSmall)
-            Text(formatTime(durationSec), style = MaterialTheme.typography.labelSmall)
+            Text(
+                text = formatTime(if (dragging) dragFraction * safeDuration else positionSec),
+                fontFamily = MusicPartyFonts.uiSansSemiBold,
+                fontSize = 11.5.sp,
+                color = ink.copy(alpha = 0.68f)
+            )
+            Text(
+                text = formatTime(durationSec),
+                fontFamily = MusicPartyFonts.uiSansSemiBold,
+                fontSize = 11.5.sp,
+                color = ink.copy(alpha = 0.68f)
+            )
         }
     }
 }

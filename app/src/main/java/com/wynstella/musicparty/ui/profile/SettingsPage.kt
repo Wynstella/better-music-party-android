@@ -69,6 +69,8 @@ import com.wynstella.musicparty.core.model.AudioQuality
 import com.wynstella.musicparty.ui.RoomUiState
 import com.wynstella.musicparty.ui.RoomViewModel
 import com.wynstella.musicparty.ui.theme.ThemeAccentPresets
+import com.wynstella.musicparty.ui.components.EditorialPageHeader
+import com.wynstella.musicparty.ui.components.GlassPillTabs
 import com.wynstella.musicparty.ui.theme.MusicPartyFonts
 import java.util.Calendar
 import kotlin.math.roundToInt
@@ -86,7 +88,7 @@ fun SettingsPage(
     var bindService by remember { mutableStateOf("Bilibili") }
     var bindKeyword by remember { mutableStateOf("") }
 
-    val cardBg = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.44f else 0.72f)
+    val cardBg = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.34f else 0.56f)
     val pm = remember { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }
     val ignoringBatteryOpt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
 
@@ -95,34 +97,40 @@ fun SettingsPage(
             .fillMaxSize()
             .padding(horizontal = 16.dp)
     ) {
-        Text(
-            text = "设置",
-            fontFamily = MusicPartyFonts.displaySerifBold,
-            fontSize = 24.sp,
-            modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
-        )
+        val selfUid = state.currentUser?.id
+        val selfListeningSec = remember(state.onlineUsers, selfUid) {
+            if (selfUid.isNullOrBlank()) null
+            else state.onlineUsers.find { m ->
+                m.id == selfUid || m.sessionIds?.contains(selfUid) == true
+            }?.listeningSeconds
+        }
+        val settingsSubtitle = remember(state.currentUser?.name, selfListeningSec) {
+            val name = state.currentUser?.name?.takeIf { it.isNotBlank() } ?: "访客"
+            val sec = selfListeningSec ?: 0L
+            if (sec >= 60L) {
+                val hrs = sec / 3600L
+                val mins = (sec % 3600L) / 60L
+                val dur = if (hrs > 0L) "${hrs} 小时 ${mins} 分钟" else "${mins} 分钟"
+                "$name · 累计听歌 $dur"
+            } else {
+                name
+            }
+        }
+        EditorialPageHeader(title = "设置", subtitle = settingsSubtitle)
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(
+        GlassPillTabs(
+            tabs = listOf(
                 0 to "连接与保活",
                 1 to "外观与歌词",
                 2 to "音频与小尾巴",
                 3 to "房间续播",
                 4 to "账号绑定",
                 5 to "报告与画像"
-            ).forEach { (idx, label) ->
-                FilterChip(
-                    selected = activeTab == idx,
-                    onClick = { activeTab = idx },
-                    label = { Text(label, fontFamily = MusicPartyFonts.uiSansSemiBold, fontSize = 13.sp) }
-                )
-            }
-        }
+            ),
+            selectedId = activeTab,
+            isDark = isDark,
+            onSelect = { activeTab = it }
+        )
 
         Spacer(Modifier.height(10.dp))
 
@@ -600,8 +608,12 @@ private fun SettingsCard(
     content: @Composable () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = bg,
+        border = androidx.compose.foundation.BorderStroke(
+            0.75.dp,
+            MaterialTheme.colorScheme.onBackground.copy(alpha = 0.10f)
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

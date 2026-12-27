@@ -28,7 +28,9 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import com.wynstella.musicparty.ui.components.EditorialPageHeader
+import com.wynstella.musicparty.ui.components.GlassRowSurface
+import com.wynstella.musicparty.ui.components.GlassSearchInput
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -75,11 +77,9 @@ fun ChatPage(
             .fillMaxSize()
             .padding(horizontal = 16.dp)
     ) {
-        Text(
-            text = "房间动态 (${state.onlineUsers.size} 人在线)",
-            fontFamily = MusicPartyFonts.displaySerifBold,
-            fontSize = 24.sp,
-            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+        EditorialPageHeader(
+            title = "房间动态",
+            subtitle = "${state.onlineUsers.size} 人在线"
         )
 
         if (state.onlineUsers.isNotEmpty()) {
@@ -123,18 +123,15 @@ fun ChatPage(
                 val clickableSongId = ev.songId?.takeIf { it.isNotBlank() }
                 val coverUrl = MusicPartyApi.resolveRelativeUrl(baseUrl, ev.songCoverUrl)
                 val shortTime = formatEventTime(ev.sentAt)
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = cardBg,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateItem()
-                        .clickable {
-                            when {
-                                ev.kind == "chat" -> vm.reactChat(ev.id)
-                                clickableSongId != null -> vm.openSongDetail(clickableSongId, ev.songName.orEmpty())
-                            }
+                GlassRowSurface(
+                    isDark = isDark,
+                    modifier = Modifier.animateItem(),
+                    onClick = {
+                        when {
+                            ev.kind == "chat" -> vm.reactChat(ev.id)
+                            clickableSongId != null -> vm.openSongDetail(clickableSongId, ev.songName.orEmpty())
                         }
+                    }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -234,19 +231,19 @@ fun ChatPage(
                 .fillMaxWidth()
                 .padding(bottom = 10.dp)
         ) {
-            OutlinedTextField(
+            GlassSearchInput(
                 value = draft,
                 onValueChange = { draft = it },
-                placeholder = { Text("发一条聊天消息…") },
-                singleLine = true,
-                shape = RoundedCornerShape(18.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = {
+                placeholder = "发一条聊天消息…",
+                isDark = isDark,
+                imeAction = ImeAction.Send,
+                showSearchIcon = false,
+                onSubmit = {
                     if (draft.isNotBlank()) {
                         vm.sendChat(draft)
                         draft = ""
                     }
-                }),
+                },
                 modifier = Modifier.weight(1f)
             )
             FilledIconButton(

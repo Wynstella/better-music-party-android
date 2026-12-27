@@ -75,6 +75,9 @@ import com.wynstella.musicparty.core.network.MusicPartyApi
 import com.wynstella.musicparty.ui.DetailDestination
 import com.wynstella.musicparty.ui.RoomUiState
 import com.wynstella.musicparty.ui.RoomViewModel
+import androidx.compose.foundation.BorderStroke
+import com.wynstella.musicparty.ui.components.GlassPillTabs
+import com.wynstella.musicparty.ui.components.GlassSearchInput
 import com.wynstella.musicparty.ui.theme.MusicPartyFonts
 
 @Composable
@@ -90,7 +93,7 @@ fun DetailOverlayHost(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.background.copy(alpha = if (isDark) 0.94f else 0.96f),
+        color = MaterialTheme.colorScheme.background.copy(alpha = if (isDark) 0.84f else 0.86f),
         modifier = Modifier.fillMaxSize()
     ) {
         Column(
@@ -99,15 +102,26 @@ fun DetailOverlayHost(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // 统一详情顶栏
+            // 精致磨砂悬浮详情顶栏
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                IconButton(onClick = { vm.popDetail() }) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.42f else 0.62f),
+                    border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.onBackground.copy(alpha = 0.10f)),
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable { vm.popDetail() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", modifier = Modifier.size(19.dp))
+                    }
                 }
                 Text(
                     text = when (current) {
@@ -116,14 +130,25 @@ fun DetailOverlayHost(
                         is DetailDestination.Song -> current.nameHint.ifBlank { "歌曲详情" }
                     },
                     fontFamily = MusicPartyFonts.displaySerifBold,
-                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 if (state.detailStack.size > 1) {
-                    IconButton(onClick = { vm.closeAllDetails() }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭全部")
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.42f else 0.62f),
+                        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.onBackground.copy(alpha = 0.10f)),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable { vm.closeAllDetails() }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Close, contentDescription = "关闭全部", modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -134,7 +159,7 @@ fun DetailOverlayHost(
                 }
             } else {
                 when (current) {
-                    is DetailDestination.Artist -> ArtistDetailContent(state = state, vm = vm)
+                    is DetailDestination.Artist -> ArtistDetailContent(state = state, isDark = isDark, vm = vm)
                     is DetailDestination.Album -> AlbumDetailContent(state = state, vm = vm)
                     is DetailDestination.Song -> SongDetailContent(state = state, vm = vm)
                 }
@@ -146,6 +171,7 @@ fun DetailOverlayHost(
 @Composable
 private fun ArtistDetailContent(
     state: RoomUiState,
+    isDark: Boolean,
     vm: RoomViewModel
 ) {
     val detail = state.artistDetail
@@ -261,12 +287,11 @@ private fun ArtistDetailContent(
 
         if (tab == 0) {
             item {
-                OutlinedTextField(
+                GlassSearchInput(
                     value = filterQuery,
                     onValueChange = { filterQuery = it },
-                    placeholder = { Text("筛选该作者的歌曲或专辑…") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    placeholder = "筛选该作者的歌曲或专辑…",
+                    isDark = isDark,
                     modifier = Modifier.fillMaxWidth()
                 )
             }

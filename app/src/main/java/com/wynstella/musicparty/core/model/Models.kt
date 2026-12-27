@@ -42,6 +42,18 @@ data class Music(
             length != null && length > 0 -> length / 1000.0
             else -> 0.0
         }
+
+    fun toSearchSong(): SearchSong = SearchSong(
+        id = id,
+        name = name,
+        artists = artists,
+        artistRefs = artistRefs,
+        coverUrl = coverUrl,
+        albumId = albumId,
+        album = album.orEmpty(),
+        duration = durationMs ?: length ?: 0L,
+        durationMs = durationMs ?: length
+    )
 }
 
 data class SearchSong(
@@ -66,6 +78,11 @@ data class SearchResponse(
 
 data class DailyRecommendations(
     val date: String = "",
+    val songs: List<SearchSong> = emptyList()
+)
+
+data class PrivateRadarRecommendations(
+    val name: String = "私人雷达",
     val songs: List<SearchSong> = emptyList()
 )
 
@@ -234,7 +251,8 @@ data class PlaybackHistoryState(
 data class RoomMember(
     val id: String = "",
     val name: String = "",
-    val listeningSeconds: Long? = null
+    val listeningSeconds: Long? = null,
+    val sessionIds: List<String>? = null
 )
 
 data class RoomEvent(
